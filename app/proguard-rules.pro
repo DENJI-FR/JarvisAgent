@@ -24,3 +24,6 @@
 # OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# Picovoice Porcupine
+-keep class ai.picovoice.porcupine.** { *; }

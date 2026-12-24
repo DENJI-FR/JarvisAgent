@@ -26,13 +26,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.jarvis.agent.service.HandsFreeService
+import com.jarvis.agent.agent.AppLanguage
+import com.jarvis.agent.agent.JarvisSession
 import com.jarvis.agent.service.JarvisAccessibilityService
 import com.jarvis.agent.service.ShizukuManager
-import com.jarvis.agent.ui.JarvisDashboard
+import com.jarvis.agent.service.WakeWordService
+import com.jarvis.agent.ui.JarvisRootShell
 import com.jarvis.agent.ui.JarvisViewModel
 import com.jarvis.agent.ui.theme.JarvisTheme
-import java.util.Locale
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
@@ -42,29 +43,30 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady: Boolean = false
-    private var pendingHandsFreeStart: Boolean = false
+    private var pendingMicAction: PendingMicAction = PendingMicAction.NONE
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            if (pendingHandsFreeStart) {
-                pendingHandsFreeStart = false
-                requestNotificationsAndStartHandsFree()
-            } else {
-                beginVoiceCapture()
-            }
-        } else {
-            pendingHandsFreeStart = false
-            viewModel.postSystemNote("Microphone permission denied. Voice input requires RECORD_AUDIO access.")
+        val action = pendingMicAction
+        pendingMicAction = PendingMicAction.NONE
+        if (!granted) {
+            viewModel.postSystemNote("Microphone permission denied. Voice features require RECORD_AUDIO access.")
+            return@registerForActivityResult
+        }
+        when (action) {
+            PendingMicAction.WAKE_WORD_START -> requestNotificationsAndStartWakeWord()
+            PendingMicAction.PUSH_TO_TALK -> startPushToTalkWithOptionalVoiceLock()
+            PendingMicAction.ENROLL_VOICE -> enrollVoiceSample()
+            PendingMicAction.TEST_VOICE -> testVoiceSample()
+            PendingMicAction.NONE -> Unit
         }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Foreground microphone service can still run even if notification display is declined.
-        HandsFreeService.start(this)
+        WakeWordService.start(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,12 +77,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         )
 
         shizukuManager = ShizukuManager.getInstance(this).apply { initialize() }
-        com.jarvis.agent.agent.JarvisSession.getInstance(this).prewarm()
+        JarvisSession.getInstance(this).prewarm()
         textToSpeech = TextToSpeech(this, this)
 
         setContent {
             JarvisTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
+                val voiceLockState by viewModel.voiceLockState.collectAsStateWithLifecycle()
                 val serviceInstance by JarvisAccessibilityService.instance.collectAsStateWithLifecycle()
                 val shizukuRunning by shizukuManager.isShizukuRunning.collectAsStateWithLifecycle()
                 val shizukuAuthorized by shizukuManager.hasPermission.collectAsStateWithLifecycle()
@@ -106,8 +109,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                JarvisDashboard(
+                JarvisRootShell(
                     state = state,
+                    voiceLockState = voiceLockState,
                     serviceConnected = serviceInstance != null,
                     serviceEnabledInSettings = enabledInSettings,
                     shizukuRunning = shizukuRunning,
@@ -118,7 +122,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     onRequestShizukuPermission = shizukuManager::requestPermission,
                     onBindShizukuService = shizukuManager::bindShellService,
                     onOpenShizukuApp = ::openShizukuApp,
-                    onHandsFreeToggle = ::handleHandsFreeToggle,
+                    onWakeWordToggle = ::handleWakeWordToggle,
+                    onLanguageSelected = viewModel::setLanguage,
                     onInputChange = viewModel::onInputChange,
                     onSendClick = { submitAndSpeak() },
                     onQuickPrompt = { prompt -> submitAndSpeak(prompt) },
@@ -127,33 +132,46 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     onClearChat = {
                         stopSpeaking()
                         viewModel.clearConversation()
-                    }
+                    },
+                    onVoiceLockToggle = viewModel::setVoiceLockEnabled,
+                    onEnrollSample = ::handleEnrollSampleClick,
+                    onTestVoice = ::handleTestVoiceClick,
+                    onThresholdChange = viewModel::setVoiceLockThreshold,
+                    onResetVoiceprint = viewModel::resetVoiceprint
                 )
             }
         }
     }
 
-    private fun handleHandsFreeToggle(enable: Boolean) {
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val langResult = textToSpeech?.setLanguage(AppLanguage.LOCALE_EN_IN)
+            ttsReady = langResult != TextToSpeech.LANG_MISSING_DATA &&
+                langResult != TextToSpeech.LANG_NOT_SUPPORTED
+            if (ttsReady) {
+                textToSpeech?.setSpeechRate(TTS_SPEECH_RATE)
+            }
+        } else {
+            ttsReady = false
+        }
+    }
+
+    private fun handleWakeWordToggle(enable: Boolean) {
         if (!enable) {
-            HandsFreeService.stop(this)
+            WakeWordService.stop(this)
             return
         }
         stopVoiceCapture()
         stopSpeaking()
-        val hasMic = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (hasMic) {
-            requestNotificationsAndStartHandsFree()
+        if (hasMicPermission()) {
+            requestNotificationsAndStartWakeWord()
         } else {
-            pendingHandsFreeStart = true
+            pendingMicAction = PendingMicAction.WAKE_WORD_START
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    private fun requestNotificationsAndStartHandsFree() {
+    private fun requestNotificationsAndStartWakeWord() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasNotif = ContextCompat.checkSelfPermission(
                 this,
@@ -164,7 +182,83 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 return
             }
         }
-        HandsFreeService.start(this)
+        WakeWordService.start(this)
+    }
+
+    private fun handleMicToggle() {
+        if (viewModel.uiState.value.isListening) {
+            stopVoiceCapture()
+            WakeWordService.resumeAfterExternalMic(this)
+            return
+        }
+        stopSpeaking()
+        if (hasMicPermission()) {
+            startPushToTalkWithOptionalVoiceLock()
+        } else {
+            pendingMicAction = PendingMicAction.PUSH_TO_TALK
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun startPushToTalkWithOptionalVoiceLock() {
+        if (!viewModel.isVoiceLockActive()) {
+            WakeWordService.pauseForExternalMic(this)
+            beginVoiceCapture()
+            return
+        }
+
+        viewModel.verifyLiveSpeaker(
+            onPauseMic = { WakeWordService.pauseForExternalMic(this) },
+            onResumeMic = { WakeWordService.resumeAfterExternalMic(this) },
+            onResult = { outcome ->
+                if (outcome.accepted) {
+                    beginVoiceCapture()
+                } else {
+                    viewModel.postSystemNote(outcome.message)
+                }
+            }
+        )
+    }
+
+    private fun handleEnrollSampleClick() {
+        if (hasMicPermission()) {
+            enrollVoiceSample()
+        } else {
+            pendingMicAction = PendingMicAction.ENROLL_VOICE
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun handleTestVoiceClick() {
+        if (hasMicPermission()) {
+            testVoiceSample()
+        } else {
+            pendingMicAction = PendingMicAction.TEST_VOICE
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun enrollVoiceSample() {
+        stopVoiceCapture()
+        viewModel.enrollVoiceSample(
+            onPauseMic = { WakeWordService.pauseForExternalMic(this) },
+            onResumeMic = { WakeWordService.resumeAfterExternalMic(this) }
+        )
+    }
+
+    private fun testVoiceSample() {
+        stopVoiceCapture()
+        viewModel.testVoice(
+            onPauseMic = { WakeWordService.pauseForExternalMic(this) },
+            onResumeMic = { WakeWordService.resumeAfterExternalMic(this) }
+        )
+    }
+
+    private fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun isPackageInstalled(packageName: String): Boolean {
@@ -181,21 +275,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            val langResult = textToSpeech?.setLanguage(Locale.getDefault())
-            ttsReady = langResult != TextToSpeech.LANG_MISSING_DATA &&
-                langResult != TextToSpeech.LANG_NOT_SUPPORTED
-            if (ttsReady) {
-                textToSpeech?.setSpeechRate(TTS_SPEECH_RATE)
-            }
-        } else {
-            ttsReady = false
-        }
-    }
-
     private fun submitAndSpeak(promptOverride: String? = null) {
         stopVoiceCapture()
+        WakeWordService.resumeAfterExternalMic(this)
         if (promptOverride != null) {
             viewModel.submitCommand(rawCommand = promptOverride, onSpeakReply = ::speakOut)
         } else {
@@ -211,46 +293,35 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun speakOut(message: String) {
-        if (HandsFreeService.isServiceRunning) {
-            HandsFreeService.speakText(this, message)
+        if (WakeWordService.isServiceRunning) {
+            WakeWordService.speakText(this, message)
             return
         }
-        if (!ttsReady) return
+        val tts = textToSpeech
+        if (!ttsReady || tts == null) return
         val cleanText = message.replace(Regex("[*_`#]+"), "").trim()
         if (cleanText.isEmpty()) return
-        textToSpeech?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
+
+        val targetLocale = AppLanguage.resolveTtsLocale(
+            replyText = cleanText,
+            selected = viewModel.uiState.value.selectedLanguage
+        )
+        val langResult = tts.setLanguage(targetLocale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts.setLanguage(AppLanguage.LOCALE_EN_IN)
+        }
+        tts.setSpeechRate(TTS_SPEECH_RATE)
+        tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
     }
 
     private fun stopSpeaking() {
         textToSpeech?.stop()
     }
 
-    private fun handleMicToggle() {
-        if (HandsFreeService.isServiceRunning) {
-            HandsFreeService.triggerCommand(this)
-            return
-        }
-        if (viewModel.uiState.value.isListening) {
-            stopVoiceCapture()
-            return
-        }
-        stopSpeaking()
-        val hasPermission = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (hasPermission) {
-            beginVoiceCapture()
-        } else {
-            pendingHandsFreeStart = false
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
     private fun beginVoiceCapture() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             viewModel.postSystemNote("No speech recognition service is available on this device.")
+            WakeWordService.resumeAfterExternalMic(this)
             return
         }
 
@@ -260,12 +331,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        val language = viewModel.uiState.value.selectedLanguage
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.sttLocaleTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
@@ -276,7 +346,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun stopVoiceCapture() {
         if (viewModel.uiState.value.isListening) {
-            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
             viewModel.setListening(false)
         }
     }
@@ -294,9 +364,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         override fun onBeginningOfSpeech() = Unit
-
         override fun onRmsChanged(rmsdB: Float) = Unit
-
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
@@ -305,8 +373,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         override fun onError(error: Int) {
             viewModel.setListening(false)
+            WakeWordService.resumeAfterExternalMic(this@MainActivity)
             val reason = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH -> null
+                SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
                 SpeechRecognizer.ERROR_NETWORK,
@@ -327,6 +396,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 ?.trim()
             if (!spoken.isNullOrEmpty()) {
                 viewModel.submitCommand(rawCommand = spoken, onSpeakReply = ::speakOut)
+            } else {
+                WakeWordService.resumeAfterExternalMic(this@MainActivity)
             }
         }
 
@@ -349,6 +420,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         textToSpeech?.shutdown()
         textToSpeech = null
         super.onDestroy()
+    }
+
+    private enum class PendingMicAction {
+        NONE,
+        WAKE_WORD_START,
+        PUSH_TO_TALK,
+        ENROLL_VOICE,
+        TEST_VOICE
     }
 
     companion object {

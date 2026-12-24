@@ -123,6 +123,7 @@ class GeminiAgentClient(
      */
     suspend fun runAgent(
         userPrompt: String,
+        language: AppLanguage = AppLanguage.AUTO_HINGLISH,
         onStatusUpdate: (String) -> Unit = {},
         onToolCompleted: (ToolCallRecord) -> Unit = {}
     ): AgentRunResult {
@@ -151,7 +152,7 @@ class GeminiAgentClient(
             onStatusUpdate(if (step == 1) "Running…" else "Step $step/$maxSteps…")
 
             val responseJson = try {
-                callGenerateContent(baseHistory + turnContents)
+                callGenerateContent(baseHistory + turnContents, language)
             } catch (e: Exception) {
                 val message = e.message ?: "Network error contacting Gemini API."
                 return AgentRunResult(
@@ -258,12 +259,15 @@ class GeminiAgentClient(
         )
     }
 
-    private suspend fun callGenerateContent(contents: List<JsonObject>): JsonObject =
+    private suspend fun callGenerateContent(
+        contents: List<JsonObject>,
+        language: AppLanguage
+    ): JsonObject =
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject {
                 putJsonObject("systemInstruction") {
                     putJsonArray("parts") {
-                        add(buildJsonObject { put("text", buildSystemPrompt()) })
+                        add(buildJsonObject { put("text", buildSystemPrompt(language)) })
                     }
                 }
                 put("contents", JsonArray(contents))
@@ -419,10 +423,19 @@ class GeminiAgentClient(
         }
     }
 
-    private fun buildSystemPrompt(): String {
+    private fun buildSystemPrompt(language: AppLanguage): String {
         val now = SimpleDateFormat("EEE, MMM d, yyyy HH:mm", Locale.getDefault()).format(Date())
+        val languageDirective = when (language) {
+            AppLanguage.HINDI_IN ->
+                "Reply concisely in natural Hindi (Devanagari script) matching the user's request."
+            AppLanguage.ENGLISH_IN ->
+                "Understand English, Hindi, and Hinglish commands, and reply concisely in Indian English."
+            AppLanguage.AUTO_HINGLISH ->
+                "You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English). Always reply concisely in the same language and script the user used."
+        }
         return buildString {
             appendLine("You are JarvisAgent, a fast Android voice/text assistant. Local time: $now.")
+            appendLine(languageDirective)
             appendLine("Use tools for app launch, screen reading/clicking/typing/scrolling, alarms, torch, Private DNS, Wi-Fi, Bluetooth, and safe Shizuku shell commands.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
             appendLine("Use global_action LOCK_SCREEN for 'lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")

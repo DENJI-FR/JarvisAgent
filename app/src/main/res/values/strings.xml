@@ -3,7 +3,7 @@
     <string name="app_name">JarvisAgent</string>
     <string name="accessibility_service_label">JarvisAgent UI Control</string>
     <string name="accessibility_service_description">Allows JarvisAgent to read on-screen elements, tap buttons, type into focused fields, scroll, and trigger system navigation actions when you issue a command.</string>
-    <string name="handsfree_channel_name">Jarvis Hands-Free Listening</string>
-    <string name="handsfree_channel_description">Keeps Jarvis listening for \"Hey Jarvis\" so you can issue voice commands hands-free.</string>
-    <string name="handsfree_stop">Stop</string>
+    <string name="wakeword_channel_name">Jarvis Wake Word</string>
+    <string name="wakeword_channel_description">Runs offline on-device wake-word detection for \"Hey Jarvis\" without streaming audio to the cloud.</string>
+    <string name="wakeword_stop">Turn OFF</string>
 </resources>

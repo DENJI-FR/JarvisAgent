@@ -69,7 +69,7 @@
         </service>
 
         <service
-            android:name=".service.HandsFreeService"
+            android:name=".service.WakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 

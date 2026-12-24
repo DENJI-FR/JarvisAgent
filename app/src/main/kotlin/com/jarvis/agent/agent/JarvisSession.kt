@@ -29,13 +29,13 @@ sealed interface ChatEntry {
     ) : ChatEntry
 }
 
-enum class HandsFreePhase(val label: String) {
-    OFF("Tap to say \"Hey Jarvis\""),
-    LISTENING_WAKE("Listening for \"Hey Jarvis\""),
-    AWAITING_COMMAND("Listening for command…"),
+enum class WakeWordPhase(val label: String) {
+    OFF("Off — push-to-talk still works"),
+    IDLE_OFFLINE("Armed locally (no cloud audio)"),
+    CAPTURING_COMMAND("Listening for command…"),
     PROCESSING("Running…"),
     SPEAKING("Speaking reply…"),
-    ERROR("Hands-free error")
+    REJECTED("Voice denied — resuming wake word")
 }
 
 data class JarvisUiState(
@@ -45,20 +45,23 @@ data class JarvisUiState(
     val statusLine: String = "",
     val liveToolCalls: List<ToolCallRecord> = emptyList(),
     val isListening: Boolean = false,
+    val isVerifyingVoice: Boolean = false,
     val ttsEnabled: Boolean = true,
-    val handsFreeEnabled: Boolean = false,
-    val handsFreePhase: HandsFreePhase = HandsFreePhase.OFF,
+    val wakeWordEnabled: Boolean = false,
+    val wakeWordPhase: WakeWordPhase = WakeWordPhase.OFF,
+    val wakeEngineLabel: String = "Offline wake detector",
+    val selectedLanguage: AppLanguage = AppLanguage.AUTO_HINGLISH,
     val modelName: String = GeminiAgentClient.DEFAULT_MODEL,
     val apiKeyConfigured: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank() &&
         BuildConfig.GEMINI_API_KEY != GeminiAgentClient.PLACEHOLDER_API_KEY
 )
 
 /**
- * Process-wide session shared by MainActivity/JarvisViewModel and HandsFreeService
- * so hands-free voice commands and manual UI commands stay synchronized in one chat log.
+ * Shared session across MainActivity/JarvisViewModel and WakeWordService.
  */
 class JarvisSession private constructor(context: Context) {
 
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val toolExecutor = ToolExecutor(context.applicationContext)
     private val fastRouter = FastCommandRouter(toolExecutor)
@@ -67,7 +70,11 @@ class JarvisSession private constructor(context: Context) {
         toolExecutor = toolExecutor
     )
 
-    private val _uiState = MutableStateFlow(JarvisUiState())
+    private val _uiState = MutableStateFlow(
+        JarvisUiState(
+            selectedLanguage = AppLanguage.fromId(prefs.getString(KEY_LANGUAGE, null))
+        )
+    )
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
@@ -78,6 +85,11 @@ class JarvisSession private constructor(context: Context) {
         }
     }
 
+    fun setLanguage(language: AppLanguage) {
+        prefs.edit().putString(KEY_LANGUAGE, language.id).apply()
+        _uiState.update { it.copy(selectedLanguage = language) }
+    }
+
     fun onInputChange(newText: String) {
         _uiState.update { it.copy(inputText = newText) }
     }
@@ -86,13 +98,21 @@ class JarvisSession private constructor(context: Context) {
         _uiState.update { it.copy(isListening = listening) }
     }
 
-    fun setHandsFreeState(enabled: Boolean, phase: HandsFreePhase) {
+    fun setVerifyingVoice(verifying: Boolean) {
+        _uiState.update { it.copy(isVerifyingVoice = verifying) }
+    }
+
+    fun setWakeWordState(enabled: Boolean, phase: WakeWordPhase) {
         _uiState.update {
             it.copy(
-                handsFreeEnabled = enabled,
-                handsFreePhase = phase
+                wakeWordEnabled = enabled,
+                wakeWordPhase = phase
             )
         }
+    }
+
+    fun setWakeEngineLabel(label: String) {
+        _uiState.update { it.copy(wakeEngineLabel = label) }
     }
 
     fun toggleTts(): Boolean {
@@ -143,7 +163,7 @@ class JarvisSession private constructor(context: Context) {
             return
         }
 
-        // Immediate UI feedback the instant the user sends or finishes speaking.
+        val currentLanguage = _uiState.value.selectedLanguage
         _uiState.update { current ->
             current.copy(
                 entries = current.entries + ChatEntry.User(text = prompt),
@@ -178,7 +198,6 @@ class JarvisSession private constructor(context: Context) {
                     )
                 }
 
-                // Record lightweight plain-text history so follow-ups like "turn it off" keep context.
                 agentClient.recordExternalTurn(prompt, fastResult.toolCall, fastResult.reply)
 
                 if ((forceSpeak || _uiState.value.ttsEnabled) && fastResult.reply.isNotBlank()) {
@@ -190,6 +209,7 @@ class JarvisSession private constructor(context: Context) {
 
             val result = agentClient.runAgent(
                 userPrompt = prompt,
+                language = currentLanguage,
                 onStatusUpdate = { status ->
                     _uiState.update { it.copy(statusLine = status) }
                 },
@@ -221,6 +241,9 @@ class JarvisSession private constructor(context: Context) {
     }
 
     companion object {
+        private const val PREFS_NAME = "jarvis_session_prefs"
+        private const val KEY_LANGUAGE = "selected_language"
+
         @Volatile
         private var instance: JarvisSession? = null
 

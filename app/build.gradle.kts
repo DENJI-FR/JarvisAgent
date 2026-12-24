@@ -25,6 +25,17 @@ val escapedGeminiApiKey: String = rawGeminiApiKey
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+val rawPicovoiceKey: String = localProperties
+    .getProperty("PICOVOICE_ACCESS_KEY")
+    ?.trim()
+    ?.removeSurrounding("\"")
+    ?.takeIf { it.isNotEmpty() }
+    ?: "YOUR_PICOVOICE_ACCESS_KEY_HERE"
+
+val escapedPicovoiceKey: String = rawPicovoiceKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.jarvis.agent"
     compileSdk = 35
@@ -37,6 +48,7 @@ android {
         versionName = "1.0.0"
 
         buildConfigField("String", "GEMINI_API_KEY", "\"$escapedGeminiApiKey\"")
+        buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$escapedPicovoiceKey\"")
     }
 
     buildTypes {
@@ -92,4 +104,5 @@ dependencies {
 
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation(libs.porcupine.android)
 }

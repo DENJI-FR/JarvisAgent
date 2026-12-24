@@ -37,13 +37,17 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
@@ -53,9 +57,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -81,23 +90,31 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.ChatEntry
-import com.jarvis.agent.agent.HandsFreePhase
 import com.jarvis.agent.agent.JarvisUiState
 import com.jarvis.agent.agent.ToolCallRecord
+import com.jarvis.agent.agent.WakeWordPhase
+import com.jarvis.agent.security.VoiceLockState
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.ui.theme.JarvisColors
 
+enum class AppTab(val label: String) {
+    CHAT("Chat"),
+    VOICE_LOCK("Voice Lock")
+}
+
 private val SAMPLE_PROMPTS = listOf(
-    "Turn on the flashlight",
-    "Set private DNS to dns.adguard-dns.com",
-    "Turn off Wi-Fi",
+    "Flashlight jalao",
+    "Wi-Fi band karo",
+    "Spotify kholo",
     "What's on my screen?"
 )
 
 @Composable
-fun JarvisDashboard(
+fun JarvisRootShell(
     state: JarvisUiState,
+    voiceLockState: VoiceLockState,
     serviceConnected: Boolean,
     serviceEnabledInSettings: Boolean,
     shizukuRunning: Boolean,
@@ -108,13 +125,138 @@ fun JarvisDashboard(
     onRequestShizukuPermission: () -> Unit,
     onBindShizukuService: () -> Unit,
     onOpenShizukuApp: () -> Unit,
-    onHandsFreeToggle: (Boolean) -> Unit,
+    onWakeWordToggle: (Boolean) -> Unit,
+    onLanguageSelected: (AppLanguage) -> Unit,
     onInputChange: (String) -> Unit,
     onSendClick: () -> Unit,
     onQuickPrompt: (String) -> Unit,
     onMicToggle: () -> Unit,
     onTtsToggle: () -> Unit,
-    onClearChat: () -> Unit
+    onClearChat: () -> Unit,
+    onVoiceLockToggle: (Boolean) -> Unit,
+    onEnrollSample: () -> Unit,
+    onTestVoice: () -> Unit,
+    onThresholdChange: (Float) -> Unit,
+    onResetVoiceprint: () -> Unit
+) {
+    var activeTab by remember { mutableStateOf(AppTab.CHAT) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(JarvisColors.Background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        DashboardHeader(
+            modelName = state.modelName,
+            selectedLanguage = state.selectedLanguage,
+            voiceLockEnabled = voiceLockState.enabled,
+            ttsEnabled = state.ttsEnabled,
+            hasMessages = state.entries.isNotEmpty(),
+            showChatControls = activeTab == AppTab.CHAT,
+            onLanguageSelected = onLanguageSelected,
+            onTtsToggle = onTtsToggle,
+            onClearChat = onClearChat
+        )
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (activeTab) {
+                AppTab.CHAT -> ChatTabContent(
+                    state = state,
+                    serviceConnected = serviceConnected,
+                    serviceEnabledInSettings = serviceEnabledInSettings,
+                    shizukuRunning = shizukuRunning,
+                    shizukuAuthorized = shizukuAuthorized,
+                    shizukuBound = shizukuBound,
+                    shizukuInstalled = shizukuInstalled,
+                    voiceLockEnabled = voiceLockState.enabled,
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onRequestShizukuPermission = onRequestShizukuPermission,
+                    onBindShizukuService = onBindShizukuService,
+                    onOpenShizukuApp = onOpenShizukuApp,
+                    onWakeWordToggle = onWakeWordToggle,
+                    onInputChange = onInputChange,
+                    onSendClick = onSendClick,
+                    onQuickPrompt = onQuickPrompt,
+                    onMicToggle = onMicToggle
+                )
+
+                AppTab.VOICE_LOCK -> VoiceLockScreen(
+                    state = voiceLockState,
+                    onToggleEnabled = onVoiceLockToggle,
+                    onRecordSample = onEnrollSample,
+                    onTestVoice = onTestVoice,
+                    onThresholdChange = onThresholdChange,
+                    onResetVoiceprint = onResetVoiceprint
+                )
+            }
+        }
+
+        NavigationBar(
+            containerColor = JarvisColors.Surface,
+            tonalElevation = 0.dp
+        ) {
+            NavigationBarItem(
+                selected = activeTab == AppTab.CHAT,
+                onClick = { activeTab = AppTab.CHAT },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.ChatBubbleOutline,
+                        contentDescription = "Chat"
+                    )
+                },
+                label = { Text(AppTab.CHAT.label) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = JarvisColors.Accent,
+                    selectedTextColor = JarvisColors.Accent,
+                    indicatorColor = JarvisColors.AccentMuted,
+                    unselectedIconColor = JarvisColors.TextSecondary,
+                    unselectedTextColor = JarvisColors.TextSecondary
+                )
+            )
+            NavigationBarItem(
+                selected = activeTab == AppTab.VOICE_LOCK,
+                onClick = { activeTab = AppTab.VOICE_LOCK },
+                icon = {
+                    Icon(
+                        imageVector = if (voiceLockState.enabled) Icons.Rounded.Lock else Icons.Rounded.Fingerprint,
+                        contentDescription = "Voice Lock"
+                    )
+                },
+                label = { Text(AppTab.VOICE_LOCK.label) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = if (voiceLockState.enabled) JarvisColors.ActiveGreen else JarvisColors.Accent,
+                    selectedTextColor = if (voiceLockState.enabled) JarvisColors.ActiveGreen else JarvisColors.Accent,
+                    indicatorColor = if (voiceLockState.enabled) JarvisColors.ActiveGreenBg else JarvisColors.AccentMuted,
+                    unselectedIconColor = JarvisColors.TextSecondary,
+                    unselectedTextColor = JarvisColors.TextSecondary
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatTabContent(
+    state: JarvisUiState,
+    serviceConnected: Boolean,
+    serviceEnabledInSettings: Boolean,
+    shizukuRunning: Boolean,
+    shizukuAuthorized: Boolean,
+    shizukuBound: Boolean,
+    shizukuInstalled: Boolean,
+    voiceLockEnabled: Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onBindShizukuService: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onWakeWordToggle: (Boolean) -> Unit,
+    onInputChange: (String) -> Unit,
+    onSendClick: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
+    onMicToggle: () -> Unit
 ) {
     val listState = rememberLazyListState()
     val totalRows = state.entries.size + if (state.isRunning) 1 else 0
@@ -137,22 +279,7 @@ fun JarvisDashboard(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(JarvisColors.Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-    ) {
-        DashboardHeader(
-            modelName = state.modelName,
-            ttsEnabled = state.ttsEnabled,
-            hasMessages = state.entries.isNotEmpty(),
-            onTtsToggle = onTtsToggle,
-            onClearChat = onClearChat
-        )
-
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +294,6 @@ fun JarvisDashboard(
                     else -> "Disabled"
                 },
                 isPositive = serviceConnected,
-                isWarning = !serviceConnected,
                 onClick = onOpenAccessibilitySettings,
                 modifier = Modifier.weight(1f)
             )
@@ -178,10 +304,9 @@ fun JarvisDashboard(
                     !shizukuRunning -> "Not Running"
                     !shizukuAuthorized -> "Tap to Authorize"
                     shizukuBound -> "Connected"
-                    else -> "Connected (binding…)"
+                    else -> "Binding…"
                 },
                 isPositive = shizukuRunning && shizukuAuthorized,
-                isWarning = !shizukuRunning || !shizukuAuthorized,
                 onClick = {
                     when {
                         !shizukuRunning -> showShizukuDialog = true
@@ -193,10 +318,12 @@ fun JarvisDashboard(
             )
         }
 
-        HandsFreeToggleBar(
-            enabled = state.handsFreeEnabled,
-            phase = state.handsFreePhase,
-            onToggle = onHandsFreeToggle,
+        WakeWordToggleBar(
+            enabled = state.wakeWordEnabled,
+            phase = state.wakeWordPhase,
+            engineLabel = state.wakeEngineLabel,
+            voiceLockEnabled = voiceLockEnabled,
+            onToggle = onWakeWordToggle,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
         )
 
@@ -233,7 +360,7 @@ fun JarvisDashboard(
                     if (state.isRunning) {
                         item(key = "active-run-indicator") {
                             LiveProgressBubble(
-                                status = state.statusLine.ifBlank { "Working…" },
+                                status = state.statusLine.ifBlank { "Running…" },
                                 toolCalls = state.liveToolCalls
                             )
                         }
@@ -245,7 +372,8 @@ fun JarvisDashboard(
         CommandInputBar(
             value = state.inputText,
             isRunning = state.isRunning,
-            isListening = state.isListening || state.handsFreePhase == HandsFreePhase.AWAITING_COMMAND,
+            isListening = state.isListening || state.wakeWordPhase == WakeWordPhase.CAPTURING_COMMAND,
+            isVerifyingVoice = state.isVerifyingVoice,
             onValueChange = onInputChange,
             onSendClick = onSendClick,
             onMicToggle = onMicToggle
@@ -254,29 +382,150 @@ fun JarvisDashboard(
 }
 
 @Composable
-private fun HandsFreeToggleBar(
+private fun DashboardHeader(
+    modelName: String,
+    selectedLanguage: AppLanguage,
+    voiceLockEnabled: Boolean,
+    ttsEnabled: Boolean,
+    hasMessages: Boolean,
+    showChatControls: Boolean,
+    onLanguageSelected: (AppLanguage) -> Unit,
+    onTtsToggle: () -> Unit,
+    onClearChat: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(if (voiceLockEnabled) JarvisColors.ActiveGreen else JarvisColors.Accent)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "JARVIS",
+                style = MaterialTheme.typography.titleMedium,
+                color = JarvisColors.TextPrimary
+            )
+            Text(
+                text = modelName,
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        LanguageSelectorPill(
+            selected = selectedLanguage,
+            onSelected = onLanguageSelected
+        )
+
+        if (showChatControls) {
+            IconButton(onClick = onTtsToggle) {
+                Icon(
+                    imageVector = if (ttsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    contentDescription = if (ttsEnabled) "Mute spoken replies" else "Speak replies aloud",
+                    tint = if (ttsEnabled) JarvisColors.Accent else JarvisColors.TextSecondary
+                )
+            }
+            IconButton(onClick = onClearChat, enabled = hasMessages) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Clear conversation",
+                    tint = if (hasMessages) JarvisColors.TextSecondary else JarvisColors.Border
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageSelectorPill(
+    selected: AppLanguage,
+    onSelected: (AppLanguage) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = JarvisColors.SurfaceElevated,
+            border = BorderStroke(1.dp, JarvisColors.Border),
+            modifier = Modifier.clickable { expanded = true }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = "Select language",
+                    tint = JarvisColors.Accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = selected.shortLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = JarvisColors.Surface
+        ) {
+            AppLanguage.entries.forEach { lang ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = lang.displayLabel,
+                            color = if (lang == selected) JarvisColors.Accent else JarvisColors.TextPrimary,
+                            fontWeight = if (lang == selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelected(lang)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WakeWordToggleBar(
     enabled: Boolean,
-    phase: HandsFreePhase,
+    phase: WakeWordPhase,
+    engineLabel: String,
+    voiceLockEnabled: Boolean,
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeAccent = when (phase) {
-        HandsFreePhase.AWAITING_COMMAND -> JarvisColors.Accent
-        HandsFreePhase.PROCESSING, HandsFreePhase.SPEAKING -> JarvisColors.Accent
-        HandsFreePhase.LISTENING_WAKE -> JarvisColors.ActiveGreen
-        HandsFreePhase.ERROR -> JarvisColors.ErrorRed
-        HandsFreePhase.OFF -> JarvisColors.TextSecondary
+        WakeWordPhase.CAPTURING_COMMAND, WakeWordPhase.PROCESSING, WakeWordPhase.SPEAKING -> JarvisColors.Accent
+        WakeWordPhase.IDLE_OFFLINE -> JarvisColors.ActiveGreen
+        WakeWordPhase.REJECTED -> JarvisColors.ErrorRed
+        WakeWordPhase.OFF -> JarvisColors.TextSecondary
     }
-    val containerColor = if (enabled) JarvisColors.SurfaceElevated else JarvisColors.Surface
-    val borderColor = if (enabled) activeAccent.copy(alpha = 0.45f) else JarvisColors.Border
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .clickable { onToggle(!enabled) },
         shape = RoundedCornerShape(14.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, borderColor)
+        color = if (enabled) JarvisColors.SurfaceElevated else JarvisColors.Surface,
+        border = BorderStroke(1.dp, if (enabled) activeAccent.copy(alpha = 0.45f) else JarvisColors.Border)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -291,13 +540,13 @@ private fun HandsFreeToggleBar(
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Hands-Free Voice",
+                    text = if (voiceLockEnabled) "Wake Word · Voice Lock ON" else "Wake Word (Offline)",
                     style = MaterialTheme.typography.labelMedium,
                     color = JarvisColors.TextPrimary,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = phase.label,
+                    text = if (enabled && phase == WakeWordPhase.IDLE_OFFLINE) engineLabel else phase.label,
                     style = MaterialTheme.typography.labelSmall,
                     color = activeAccent,
                     maxLines = 1,
@@ -320,63 +569,10 @@ private fun HandsFreeToggleBar(
 }
 
 @Composable
-private fun DashboardHeader(
-    modelName: String,
-    ttsEnabled: Boolean,
-    hasMessages: Boolean,
-    onTtsToggle: () -> Unit,
-    onClearChat: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(JarvisColors.Accent)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "JARVIS",
-                style = MaterialTheme.typography.titleMedium,
-                color = JarvisColors.TextPrimary
-            )
-            Text(
-                text = modelName,
-                style = MaterialTheme.typography.labelSmall,
-                color = JarvisColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        IconButton(onClick = onTtsToggle) {
-            Icon(
-                imageVector = if (ttsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                contentDescription = if (ttsEnabled) "Mute spoken replies" else "Speak replies aloud",
-                tint = if (ttsEnabled) JarvisColors.Accent else JarvisColors.TextSecondary
-            )
-        }
-        IconButton(onClick = onClearChat, enabled = hasMessages) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "Clear conversation",
-                tint = if (hasMessages) JarvisColors.TextSecondary else JarvisColors.Border
-            )
-        }
-    }
-}
-
-@Composable
 private fun CompactStatusPill(
     title: String,
     subtitle: String,
     isPositive: Boolean,
-    isWarning: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -387,7 +583,7 @@ private fun CompactStatusPill(
         modifier = modifier.clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
-        border = BorderStroke(1.dp, tintColor.copy(alpha = if (isWarning) 0.45f else 0.35f))
+        border = BorderStroke(1.dp, tintColor.copy(alpha = if (isPositive) 0.35f else 0.45f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -473,34 +669,29 @@ private fun ShizukuSetupDialog(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(ShizukuManager.SHIZUKU_START_COMMAND))
+                        copied = true
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = JarvisColors.Accent,
+                        contentColor = JarvisColors.Background
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Button(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(ShizukuManager.SHIZUKU_START_COMMAND))
-                            copied = true
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = JarvisColors.Accent,
-                            contentColor = JarvisColors.Background
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (copied) "Copied!" else "Copy Command",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (copied) "Copied!" else "Copy Command",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
                 if (shizukuInstalled) {
                     OutlinedButton(
@@ -532,10 +723,7 @@ private fun ShizukuSetupDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(
-                    text = "Close",
-                    color = JarvisColors.Accent
-                )
+                Text(text = "Close", color = JarvisColors.Accent)
             }
         }
     )
@@ -587,7 +775,7 @@ private fun EmptyWelcomePane(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Say \"Hey Jarvis\" with Hands-Free enabled, tap the mic, or type below to control apps, read the screen, or adjust settings.",
+            text = "Speak in English, Hindi, or Hinglish using push-to-talk or offline Wake Word. Enroll your voice in the Voice Lock tab.",
             style = MaterialTheme.typography.bodyMedium,
             color = JarvisColors.TextSecondary,
             fontSize = 14.sp
@@ -836,6 +1024,7 @@ private fun CommandInputBar(
     value: String,
     isRunning: Boolean,
     isListening: Boolean,
+    isVerifyingVoice: Boolean,
     onValueChange: (String) -> Unit,
     onSendClick: () -> Unit,
     onMicToggle: () -> Unit
@@ -857,7 +1046,11 @@ private fun CommandInputBar(
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     Text(
-                        text = if (isListening) "Listening…" else "Ask Jarvis or tap mic",
+                        text = when {
+                            isVerifyingVoice -> "Verifying your voice…"
+                            isListening -> "Listening…"
+                            else -> "Ask Jarvis (English/Hinglish/हिंदी)"
+                        },
                         color = JarvisColors.TextSecondary,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -879,22 +1072,35 @@ private fun CommandInputBar(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            val micBg = if (isListening) JarvisColors.ErrorRed else JarvisColors.SurfaceElevated
-            val micIconColor = if (isListening) JarvisColors.Background else JarvisColors.Accent
+            val micBusy = isListening || isVerifyingVoice
+            val micBg = when {
+                isVerifyingVoice -> JarvisColors.WarningAmber
+                isListening -> JarvisColors.ErrorRed
+                else -> JarvisColors.SurfaceElevated
+            }
+            val micIconColor = if (micBusy) JarvisColors.Background else JarvisColors.Accent
             Surface(
                 shape = CircleShape,
                 color = micBg,
-                border = if (isListening) null else BorderStroke(1.dp, JarvisColors.Border),
+                border = if (micBusy) null else BorderStroke(1.dp, JarvisColors.Border),
                 modifier = Modifier
                     .size(48.dp)
-                    .clickable(enabled = !isRunning, onClick = onMicToggle)
+                    .clickable(enabled = !isRunning && !isVerifyingVoice, onClick = onMicToggle)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = if (isListening) "Stop listening" else "Voice command",
-                        tint = micIconColor
-                    )
+                    if (isVerifyingVoice) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = JarvisColors.Background
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = if (isListening) "Stop listening" else "Push to talk",
+                            tint = micIconColor
+                        )
+                    }
                 }
             }
 

@@ -2,3 +2,6 @@
 # Android Studio sets sdk.dir automatically when opening the project.
 sdk.dir=/path/to/your/Android/Sdk
 GEMINI_API_KEY=YOUR_GEMINI_API_KEY_HERE
+# Optional: free AccessKey from https://console.picovoice.ai/ for neural "Jarvis" wake-word spotting.
+# Leave unset to use the built-in local AudioRecord speech-onset fallback detector.
+PICOVOICE_ACCESS_KEY=YOUR_PICOVOICE_ACCESS_KEY_HERE
