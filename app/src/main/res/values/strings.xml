@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">JarvisAgent</string>
+    <string name="accessibility_service_label">JarvisAgent UI Control</string>
+    <string name="accessibility_service_description">Allows JarvisAgent to read on-screen elements, tap buttons, type into focused fields, scroll, and trigger system navigation actions when you issue a command.</string>
+    <string name="handsfree_channel_name">Jarvis Hands-Free Listening</string>
+    <string name="handsfree_channel_description">Keeps Jarvis listening for \"Hey Jarvis\" so you can issue voice commands hands-free.</string>
+    <string name="handsfree_stop">Stop</string>
+</resources>

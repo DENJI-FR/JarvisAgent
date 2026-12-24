@@ -1,0 +1,4 @@
+# Copy this file to local.properties (do not commit local.properties to Git).
+# Android Studio sets sdk.dir automatically when opening the project.
+sdk.dir=/path/to/your/Android/Sdk
+GEMINI_API_KEY=YOUR_GEMINI_API_KEY_HERE
