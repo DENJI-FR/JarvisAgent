@@ -90,12 +90,12 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
                 formatReply = { res ->
                     if (res.success) {
                         when (style) {
-                            ReplyStyle.HINDI -> if (enabled) "फ्लैशलाइट चालू हो गई।" else "फ्लैशलाइट बंद हो गई।"
-                            ReplyStyle.HINGLISH -> if (enabled) "Flashlight chalu kar diya." else "Flashlight band kar diya."
-                            ReplyStyle.ENGLISH -> "Flashlight turned ${if (enabled) "on" else "off"}."
+                            ReplyStyle.HINDI -> if (enabled) "फ्लैशलाइट चालू है, सर।" else "फ्लैशलाइट बंद कर दी गई है, सर।"
+                            ReplyStyle.HINGLISH -> if (enabled) "Torch on kar diya hai, sir." else "Torch off hai, sir."
+                            ReplyStyle.ENGLISH -> if (enabled) "Torch engaged, sir." else "Flashlight powered down, sir."
                         }
                     } else {
-                        res.output.errorText() ?: "Couldn't toggle the flashlight."
+                        res.output.errorText() ?: "Couldn't toggle the flashlight, sir."
                     }
                 }
             )
@@ -109,11 +109,11 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
                     when {
                         res.openedSettingsPanel() -> settingsPanelReply("Wi-Fi", "वाई-फाई", style)
                         res.success -> when (style) {
-                            ReplyStyle.HINDI -> if (enabled) "वाई-फाई चालू हो गया।" else "वाई-फाई बंद हो गया।"
-                            ReplyStyle.HINGLISH -> if (enabled) "Wi-Fi chalu kar diya." else "Wi-Fi band kar diya."
-                            ReplyStyle.ENGLISH -> "Wi-Fi turned ${if (enabled) "on" else "off"}."
+                            ReplyStyle.HINDI -> if (enabled) "वाई-फाई चालू है, सर।" else "वाई-फाई बंद है, सर।"
+                            ReplyStyle.HINGLISH -> if (enabled) "Wi-Fi on hai, sir." else "Wi-Fi band kar diya, sir."
+                            ReplyStyle.ENGLISH -> if (enabled) "Wi-Fi is online, sir." else "Wi-Fi disabled, sir."
                         }
-                        else -> res.output.errorText() ?: "Couldn't update Wi-Fi."
+                        else -> res.output.errorText() ?: "Couldn't update Wi-Fi, sir."
                     }
                 }
             )
@@ -127,16 +127,17 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
                     when {
                         res.openedSettingsPanel() -> settingsPanelReply("Bluetooth", "ब्लूटूथ", style)
                         res.success -> when (style) {
-                            ReplyStyle.HINDI -> if (enabled) "ब्लूटूथ चालू हो गया।" else "ब्लूटूथ बंद हो गया।"
-                            ReplyStyle.HINGLISH -> if (enabled) "Bluetooth chalu kar diya." else "Bluetooth band kar diya."
-                            ReplyStyle.ENGLISH -> "Bluetooth turned ${if (enabled) "on" else "off"}."
+                            ReplyStyle.HINDI -> if (enabled) "ब्लूटूथ चालू है, सर।" else "ब्लूटूथ बंद है, सर।"
+                            ReplyStyle.HINGLISH -> if (enabled) "Bluetooth on hai, sir." else "Bluetooth band kar diya, sir."
+                            ReplyStyle.ENGLISH -> if (enabled) "Bluetooth engaged, sir." else "Bluetooth disabled, sir."
                         }
-                        else -> res.output.errorText() ?: "Couldn't update Bluetooth."
+                        else -> res.output.errorText() ?: "Couldn't update Bluetooth, sir."
                     }
                 }
             )
         }
 
+        matchGlyph(lower, style)?.let { return it }
         matchPrivateDns(lower, style)?.let { return it }
         matchOpenSettings(lower, style)?.let { return it }
         matchGlobalAction(lower, style)?.let { return it }
@@ -381,6 +382,58 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         )
     }
 
+    private fun matchGlyph(lower: String, style: ReplyStyle): FastRouteMatch? {
+        if (GLYPH_BATTERY_REGEX.matches(lower)) {
+            return FastRouteMatch(
+                toolName = "show_battery_on_glyph",
+                args = buildJsonObject {},
+                formatReply = { res ->
+                    if (res.success) {
+                        val pct = res.output["brightness"]?.jsonPrimitive?.intOrNull ?: 0
+                        when (style) {
+                            ReplyStyle.HINDI -> "बैटरी ($pct%) ग्लिफ़ बार पर दिख रही है, सर।"
+                            ReplyStyle.HINGLISH -> "Battery ($pct%) Glyph bar pe dikha di hai, sir."
+                            ReplyStyle.ENGLISH -> "Battery level ($pct%) displayed on the Glyph bar, sir."
+                        }
+                    } else {
+                        res.output.errorText() ?: "Glyph unsupported on this device."
+                    }
+                }
+            )
+        }
+
+        val patternMatch = when {
+            GLYPH_OFF_REGEX.matches(lower) -> "off" to Triple("Glyph lights off, sir.", "Glyph band kar diya, sir.", "ग्लिफ़ लाइट बंद कर दी है, सर।")
+            GLYPH_TORCH_REGEX.matches(lower) -> "torch" to Triple("Glyph torch engaged, sir.", "Glyph torch chalu hai, sir.", "ग्लिफ़ टॉर्च चालू है, सर।")
+            GLYPH_DIM_REGEX.matches(lower) -> "dim" to Triple("Glyph dimmed for night mode, sir.", "Glyph dim kar diya, sir.", "ग्लिफ़ लाइट धीमी कर दी है, सर।")
+            GLYPH_PULSE_REGEX.matches(lower) -> "arc_pulse" to Triple("Arc pulse active, sir.", "Glyph arc pulse chalu hai, sir.", "ग्लिफ़ आर्क पल्स चालू है, सर।")
+            GLYPH_WAVE_REGEX.matches(lower) -> "wave" to Triple("Glyph wave running, sir.", "Glyph wave chalu hai, sir.", "ग्लिफ़ वेव चालू है, सर।")
+            GLYPH_BREATHE_REGEX.matches(lower) -> "breathe" to Triple("Glyph breathing loop engaged, sir.", "Glyph breathe mode chalu hai, sir.", "ग्लिफ़ ब्रीदिंग लूप चालू है, सर।")
+            GLYPH_SOS_REGEX.matches(lower) -> "sos" to Triple("Glyph SOS signal engaged, sir.", "Glyph SOS chalu kar diya, sir.", "ग्लिफ़ एसओएस सिग्नल चालू है, सर।")
+            GLYPH_BLINK_REGEX.matches(lower) -> "double_blink" to Triple("Double-blink sent, sir.", "Glyph blink kar diya, sir.", "ग्लिफ़ ब्लिंक कर दिया, सर।")
+            GLYPH_ON_REGEX.matches(lower) -> "torch" to Triple("Glyph lights online, sir.", "Peeche ki light chalu hai, sir.", "पीछे की ग्लिफ़ लाइट चालू है, सर।")
+            else -> return null
+        }
+
+        val (pattern, labels) = patternMatch
+        val (en, hinglish, hi) = labels
+        return FastRouteMatch(
+            toolName = "set_glyph_pattern",
+            args = buildJsonObject { put("pattern", pattern) },
+            formatReply = { res ->
+                if (res.success) {
+                    when (style) {
+                        ReplyStyle.ENGLISH -> en
+                        ReplyStyle.HINGLISH -> hinglish
+                        ReplyStyle.HINDI -> hi
+                    }
+                } else {
+                    res.output.errorText() ?: "Glyph unsupported on this device."
+                }
+            }
+        )
+    }
+
     private fun matchOpenSettings(lower: String, style: ReplyStyle): FastRouteMatch? {
         val target = when {
             DEVELOPER_SETTINGS_REGEX.matches(lower) -> "developer" to Triple("Developer Options", "Developer Options", "डेवलपर ऑप्शन")
@@ -590,6 +643,37 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             "^(?:set|change|enable)\\s+(?:the\\s+)?private\\s+dns(?:\\s+to)?\\s+([a-z0-9.-]+\\.[a-z]{2,})$"
         )
 
+        private val GLYPH_BATTERY_REGEX = Regex(
+            "^(?:show\\s+battery\\s+on\\s+glyph|battery\\s+on\\s+glyph|glyph\\s+battery(?:\\s+level)?|battery\\s+glyph\\s+(?:pe|par)\\s+dikhao|glyph\\s+(?:pe|par)\\s+battery\\s+dikhao|बैटरी\\s+ग्लिफ़\\s+पर\\s+दिखाओ)$"
+        )
+        private val GLYPH_OFF_REGEX = Regex(
+            "^(?:(?:turn|switch)\\s+off\\s+(?:the\\s+)?(?:glyph(?:\\s+lights?)?|back\\s+lights?)|glyph\\s+(?:off|band(?:\\s+karo)?)|back\\s+light\\s+(?:off|band(?:\\s+karo)?)|peeche\\s+ki\\s+light\\s+band(?:\\s+karo)?|पीछे\\s+की\\s+लाइट\\s+बंद(?:\\s+करो)?)$"
+        )
+        private val GLYPH_TORCH_REGEX = Regex(
+            "^(?:glyph\\s+torch|turn\\s+on\\s+glyph\\s+torch|glyph\\s+full\\s+on|ग्लिफ़\\s+टॉर्च)$"
+        )
+        private val GLYPH_DIM_REGEX = Regex(
+            "^(?:glyph\\s+(?:dim|night\\s*light|low)|dim\\s+glyph)$"
+        )
+        private val GLYPH_PULSE_REGEX = Regex(
+            "^(?:glyph\\s+(?:arc\\s+)?pulse|arc\\s+pulse\\s+glyph)$"
+        )
+        private val GLYPH_WAVE_REGEX = Regex(
+            "^(?:glyph\\s+(?:wave|chase))$|^wave\\s+glyph$"
+        )
+        private val GLYPH_BREATHE_REGEX = Regex(
+            "^(?:glyph\\s+(?:breathe|breathing))$|^breathe\\s+glyph$"
+        )
+        private val GLYPH_SOS_REGEX = Regex(
+            "^(?:glyph\\s+sos|sos\\s+(?:on\\s+)?glyph)$"
+        )
+        private val GLYPH_BLINK_REGEX = Regex(
+            "^(?:glyph\\s+(?:double\\s+)?blink|blink\\s+glyph|flash\\s+glyph)$"
+        )
+        private val GLYPH_ON_REGEX = Regex(
+            "^(?:(?:turn|switch)\\s+on\\s+(?:the\\s+)?(?:glyph(?:\\s+lights?)?|back\\s+lights?)|glyph\\s+(?:on|chalu(?:\\s+karo)?)|back\\s+light\\s+(?:on|chalu(?:\\s+karo)?)|peeche\\s+ki\\s+light\\s+(?:jalao|chalu\\s+karo|on)|पीछे\\s+की\\s+लाइट\\s+(?:जलाओ|चालू\\s+करो))$"
+        )
+
         private val DEVELOPER_SETTINGS_REGEX = Regex(
             "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?(?:developer\\s+options?|developer\\s+settings?|dev\\s+options?)(?:\\s+kholo|\\s+dikhao|\\s+खोलो)?$"
         )
@@ -653,7 +737,8 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             "bluetooth settings", "display settings", "sound settings",
             "battery settings", "battery saver", "apps settings", "app settings",
             "accessibility", "accessibility settings", "network settings",
-            "private dns settings", "नोटिफिकेशन", "बैटरी"
+            "private dns settings", "glyph", "glyph light", "glyph lights",
+            "back light", "glyph torch", "नोटिफिकेशन", "बैटरी"
         )
     }
 }

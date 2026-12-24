@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Glyph SDK AAR declares minSdk 33; runtime-guarded to Nothing Phone (3a) on Android 14+. -->
+    <uses-sdk tools:overrideLibrary="com.nothing.thirdparty" />
 
     <!-- Network access for Gemini REST API -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -14,6 +18,8 @@
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- Standard contacts lookup for count/search, dialing by name, and WhatsApp drafts -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Nothing Glyph Developer Kit permission (Phone 3a only) -->
+    <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
 
     <!-- Optional hardware feature so devices without a torch can still install the app -->
     <uses-feature
@@ -63,6 +69,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.JarvisAgent">
 
+        <meta-data
+            android:name="NothingKey"
+            android:value="${NOTHING_GLYPH_KEY}" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -91,6 +101,19 @@
             android:name=".service.WakeWordService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <service
+            android:name=".service.ArcReactorWallpaperService"
+            android:exported="true"
+            android:label="@string/wallpaper_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/arc_reactor_wallpaper" />
+        </service>
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

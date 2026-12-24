@@ -2,6 +2,9 @@ package com.jarvis.agent.agent
 
 import android.content.Context
 import com.jarvis.agent.BuildConfig
+import com.jarvis.agent.glyph.GlyphController
+import com.jarvis.agent.service.ArcReactorState
+import com.jarvis.agent.service.ReactorMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,12 +33,12 @@ sealed interface ChatEntry {
 }
 
 enum class WakeWordPhase(val label: String) {
-    OFF("Off — push-to-talk still works"),
-    IDLE_OFFLINE("Armed locally (no cloud audio)"),
-    CAPTURING_COMMAND("Listening for command…"),
-    PROCESSING("Running…"),
+    OFF("Mic Off"),
+    IDLE_OFFLINE("Standby (Offline)"),
+    CAPTURING_COMMAND("Listening (Command)"),
+    PROCESSING("Processing command…"),
     SPEAKING("Speaking reply…"),
-    REJECTED("Voice denied — resuming wake word")
+    REJECTED("Voice denied — Standby (Offline)")
 }
 
 data class JarvisUiState(
@@ -49,7 +52,7 @@ data class JarvisUiState(
     val ttsEnabled: Boolean = true,
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhase: WakeWordPhase = WakeWordPhase.OFF,
-    val wakeEngineLabel: String = "Offline wake detector",
+    val wakeEngineLabel: String = "Standby (Offline) · Hey Jarvis / Jarvis",
     val selectedLanguage: AppLanguage = AppLanguage.AUTO_HINGLISH,
     val modelName: String = GeminiAgentClient.DEFAULT_MODEL,
     val apiKeyConfigured: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank() &&
@@ -63,7 +66,8 @@ class JarvisSession private constructor(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val toolExecutor = ToolExecutor(context.applicationContext)
+    private val glyphController = GlyphController.getInstance(context.applicationContext)
+    private val toolExecutor = ToolExecutor(context.applicationContext, glyphController = glyphController)
     private val fastRouter = FastCommandRouter(toolExecutor)
     private val agentClient = GeminiAgentClient(
         apiKey = BuildConfig.GEMINI_API_KEY,
@@ -181,6 +185,8 @@ class JarvisSession private constructor(context: Context) {
         }
 
         activeJob = scope.launch {
+            ArcReactorState.setMode(ReactorMode.PROCESSING)
+            glyphController.onThinkingStarted()
             val fastResult = fastRouter.tryExecute(
                 rawInput = prompt,
                 onToolCompleted = { record ->
@@ -208,6 +214,9 @@ class JarvisSession private constructor(context: Context) {
 
                 if ((forceSpeak || _uiState.value.ttsEnabled) && fastResult.reply.isNotBlank()) {
                     onSpeakReply(fastResult.reply)
+                } else {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                    glyphController.onIdle()
                 }
                 onFinished(fastResult.reply)
                 return@launch
@@ -241,6 +250,9 @@ class JarvisSession private constructor(context: Context) {
 
             if ((forceSpeak || _uiState.value.ttsEnabled) && result.reply.isNotBlank()) {
                 onSpeakReply(result.reply)
+            } else {
+                ArcReactorState.setMode(ReactorMode.IDLE)
+                glyphController.onIdle()
             }
             onFinished(result.reply)
         }

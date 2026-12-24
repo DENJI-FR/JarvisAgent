@@ -36,6 +36,17 @@ val escapedPicovoiceKey: String = rawPicovoiceKey
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+val rawGlyphKey: String = localProperties
+    .getProperty("NOTHING_GLYPH_KEY")
+    ?.trim()
+    ?.removeSurrounding("\"")
+    ?.takeIf { it.isNotEmpty() }
+    ?: "test"
+
+val escapedGlyphKey: String = rawGlyphKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.jarvis.agent"
     compileSdk = 35
@@ -44,11 +55,13 @@ android {
         applicationId = "com.jarvis.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 202
-        versionName = "2.02"
+        versionCode = 204
+        versionName = "2.20"
 
         buildConfigField("String", "GEMINI_API_KEY", "\"$escapedGeminiApiKey\"")
         buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$escapedPicovoiceKey\"")
+        buildConfigField("String", "NOTHING_GLYPH_KEY", "\"$escapedGlyphKey\"")
+        manifestPlaceholders["NOTHING_GLYPH_KEY"] = rawGlyphKey
     }
 
     buildTypes {
@@ -105,4 +118,5 @@ dependencies {
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     implementation(libs.porcupine.android)
+    implementation(files("libs/glyph-matrix-sdk-2.0.aar"))
 }

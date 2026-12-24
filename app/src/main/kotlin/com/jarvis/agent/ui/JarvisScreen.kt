@@ -2,6 +2,7 @@ package com.jarvis.agent.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
@@ -83,6 +85,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -96,14 +99,21 @@ import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.ChatEntry
 import com.jarvis.agent.agent.JarvisUiState
 import com.jarvis.agent.agent.ToolCallRecord
+import com.jarvis.agent.agent.VoiceOption
+import com.jarvis.agent.agent.VoicePreset
+import com.jarvis.agent.agent.VoiceSettings
 import com.jarvis.agent.agent.WakeWordPhase
+import com.jarvis.agent.glyph.GlyphStatus
 import com.jarvis.agent.security.VoiceLockState
+import com.jarvis.agent.service.ReactorMode
+import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.ui.theme.JarvisColors
 
 enum class AppTab(val label: String) {
     CHAT("Chat"),
-    VOICE_LOCK("Voice Lock")
+    VOICE_LOCK("Voice Lock"),
+    VOICE_HUD("HUD")
 }
 
 private enum class PillTone {
@@ -124,6 +134,15 @@ private val SAMPLE_PROMPTS = listOf(
 fun JarvisRootShell(
     state: JarvisUiState,
     voiceLockState: VoiceLockState,
+    voiceSettings: VoiceSettings,
+    activeVoiceLabel: String,
+    availableVoices: List<VoiceOption>,
+    reactorTheme: ReactorTheme,
+    reactorMode: ReactorMode,
+    glyphSupported: Boolean,
+    glyphStatus: GlyphStatus,
+    glyphActivePattern: String,
+    glyphNote: String,
     serviceConnected: Boolean,
     serviceEnabledInSettings: Boolean,
     shizukuRunning: Boolean,
@@ -147,7 +166,16 @@ fun JarvisRootShell(
     onEnrollSample: () -> Unit,
     onTestVoice: () -> Unit,
     onThresholdChange: (Float) -> Unit,
-    onResetVoiceprint: () -> Unit
+    onResetVoiceprint: () -> Unit,
+    onSelectVoicePreset: (VoicePreset) -> Unit,
+    onSelectCustomVoice: (String) -> Unit,
+    onVoicePitchChange: (Float) -> Unit,
+    onVoiceRateChange: (Float) -> Unit,
+    onResetVoiceDefaults: () -> Unit,
+    onPreviewVoice: () -> Unit,
+    onReactorThemeChange: (ReactorTheme) -> Unit,
+    onSetWallpaperClick: () -> Unit,
+    onGlyphPatternClick: (pattern: String, brightness: Int?) -> Unit
 ) {
     var activeTab by remember { mutableStateOf(AppTab.CHAT) }
 
@@ -160,7 +188,7 @@ fun JarvisRootShell(
             .imePadding()
     ) {
         DashboardHeader(
-            modelName = state.modelName,
+            modelName = "${reactorMode.label} // ${state.modelName}",
             selectedLanguage = state.selectedLanguage,
             voiceLockEnabled = voiceLockState.enabled,
             ttsEnabled = state.ttsEnabled,
@@ -173,6 +201,7 @@ fun JarvisRootShell(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            HudDotMatrixBackground(modifier = Modifier.fillMaxSize())
             when (activeTab) {
                 AppTab.CHAT -> ChatTabContent(
                     state = state,
@@ -202,6 +231,27 @@ fun JarvisRootShell(
                     onThresholdChange = onThresholdChange,
                     onResetVoiceprint = onResetVoiceprint
                 )
+
+                AppTab.VOICE_HUD -> VoiceHudScreen(
+                    voiceSettings = voiceSettings,
+                    activeVoiceLabel = activeVoiceLabel,
+                    availableVoices = availableVoices,
+                    reactorTheme = reactorTheme,
+                    reactorMode = reactorMode,
+                    glyphSupported = glyphSupported,
+                    glyphStatus = glyphStatus,
+                    glyphActivePattern = glyphActivePattern,
+                    glyphNote = glyphNote,
+                    onSelectPreset = onSelectVoicePreset,
+                    onSelectCustomVoice = onSelectCustomVoice,
+                    onPitchChange = onVoicePitchChange,
+                    onRateChange = onVoiceRateChange,
+                    onResetVoiceDefaults = onResetVoiceDefaults,
+                    onPreviewVoice = onPreviewVoice,
+                    onReactorThemeChange = onReactorThemeChange,
+                    onSetWallpaperClick = onSetWallpaperClick,
+                    onGlyphPatternClick = onGlyphPatternClick
+                )
             }
         }
 
@@ -218,7 +268,7 @@ fun JarvisRootShell(
                         contentDescription = "Chat"
                     )
                 },
-                label = { Text(AppTab.CHAT.label) },
+                label = { Text(AppTab.CHAT.label, maxLines = 1, softWrap = false) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = JarvisColors.Accent,
                     selectedTextColor = JarvisColors.Accent,
@@ -236,7 +286,7 @@ fun JarvisRootShell(
                         contentDescription = "Voice Lock"
                     )
                 },
-                label = { Text(AppTab.VOICE_LOCK.label) },
+                label = { Text(AppTab.VOICE_LOCK.label, maxLines = 1, softWrap = false) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = if (voiceLockState.enabled) JarvisColors.ActiveGreen else JarvisColors.Accent,
                     selectedTextColor = if (voiceLockState.enabled) JarvisColors.ActiveGreen else JarvisColors.Accent,
@@ -245,6 +295,42 @@ fun JarvisRootShell(
                     unselectedTextColor = JarvisColors.TextSecondary
                 )
             )
+            NavigationBarItem(
+                selected = activeTab == AppTab.VOICE_HUD,
+                onClick = { activeTab = AppTab.VOICE_HUD },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.RecordVoiceOver,
+                        contentDescription = "Voice & HUD"
+                    )
+                },
+                label = { Text(AppTab.VOICE_HUD.label, maxLines = 1, softWrap = false) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = JarvisColors.Accent,
+                    selectedTextColor = JarvisColors.Accent,
+                    indicatorColor = JarvisColors.AccentMuted,
+                    unselectedIconColor = JarvisColors.TextSecondary,
+                    unselectedTextColor = JarvisColors.TextSecondary
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudDotMatrixBackground(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val spacing = 22.dp.toPx()
+        val dotRadius = 1.dp.toPx()
+        val dotColor = JarvisColors.Accent.copy(alpha = 0.065f)
+        var y = spacing * 0.5f
+        while (y < size.height) {
+            var x = spacing * 0.5f
+            while (x < size.width) {
+                drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
+                x += spacing
+            }
+            y += spacing
         }
     }
 }
@@ -336,6 +422,7 @@ private fun ChatTabContent(
         WakeWordToggleBar(
             enabled = state.wakeWordEnabled,
             phase = state.wakeWordPhase,
+            isPushToTalkListening = state.isListening,
             engineLabel = state.wakeEngineLabel,
             voiceLockEnabled = voiceLockEnabled,
             onToggle = onWakeWordToggle,
@@ -582,16 +669,28 @@ private fun LanguageSelectorPill(
 private fun WakeWordToggleBar(
     enabled: Boolean,
     phase: WakeWordPhase,
+    isPushToTalkListening: Boolean,
     engineLabel: String,
     voiceLockEnabled: Boolean,
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeAccent = when (phase) {
-        WakeWordPhase.CAPTURING_COMMAND, WakeWordPhase.PROCESSING, WakeWordPhase.SPEAKING -> JarvisColors.Accent
-        WakeWordPhase.IDLE_OFFLINE -> JarvisColors.ActiveGreen
-        WakeWordPhase.REJECTED -> JarvisColors.ErrorRed
-        WakeWordPhase.OFF -> JarvisColors.TextSecondary
+    val listeningCommand = isPushToTalkListening || phase == WakeWordPhase.CAPTURING_COMMAND
+    val badgeText = when {
+        listeningCommand -> "Listening (Command)"
+        enabled && phase == WakeWordPhase.IDLE_OFFLINE -> "Standby (Offline)"
+        enabled && phase == WakeWordPhase.PROCESSING -> "Processing"
+        enabled && phase == WakeWordPhase.SPEAKING -> "Speaking"
+        enabled && phase == WakeWordPhase.REJECTED -> "Standby (Offline)"
+        enabled -> "Standby (Offline)"
+        else -> "Mic Off"
+    }
+    val activeAccent = when {
+        listeningCommand -> JarvisColors.Accent
+        phase == WakeWordPhase.PROCESSING || phase == WakeWordPhase.SPEAKING -> JarvisColors.Accent
+        phase == WakeWordPhase.REJECTED -> JarvisColors.ErrorRed
+        enabled -> JarvisColors.ActiveGreen
+        else -> JarvisColors.TextSecondary
     }
 
     Surface(
@@ -599,31 +698,58 @@ private fun WakeWordToggleBar(
             .fillMaxWidth()
             .clickable { onToggle(!enabled) },
         shape = RoundedCornerShape(14.dp),
-        color = if (enabled) JarvisColors.SurfaceElevated else JarvisColors.Surface,
-        border = BorderStroke(1.dp, if (enabled) activeAccent.copy(alpha = 0.45f) else JarvisColors.Border)
+        color = if (enabled || listeningCommand) JarvisColors.SurfaceElevated else JarvisColors.Surface,
+        border = BorderStroke(1.dp, if (enabled || listeningCommand) activeAccent.copy(alpha = 0.45f) else JarvisColors.Border)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (enabled) Icons.Rounded.GraphicEq else Icons.Rounded.MicOff,
+                imageVector = if (enabled || listeningCommand) Icons.Rounded.GraphicEq else Icons.Rounded.MicOff,
                 contentDescription = null,
                 tint = activeAccent,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (voiceLockEnabled) "Wake Word · Lock ON" else "Wake Word",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = JarvisColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = activeAccent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = activeAccent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 Text(
-                    text = if (voiceLockEnabled) "Wake Word · Voice Lock ON" else "Wake Word (Offline)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = JarvisColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (enabled && phase == WakeWordPhase.IDLE_OFFLINE) engineLabel else phase.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = activeAccent,
+                    text = if (enabled && phase == WakeWordPhase.IDLE_OFFLINE && !listeningCommand) {
+                        engineLabel
+                    } else if (listeningCommand) {
+                        "Single-shot mic open — closes after command"
+                    } else {
+                        "RAM-only wake gating · Push-to-talk still works"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = JarvisColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -850,17 +976,30 @@ private fun EmptyWelcomePane(
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = JarvisColors.AccentMuted,
+            border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.4f))
+        ) {
+            Text(
+                text = "SYS // ALL SYSTEMS ONLINE",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisColors.Accent,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Ready for commands",
-            style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.3.sp),
+            text = "At your service, sir.",
+            style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.6.sp),
             color = JarvisColors.TextPrimary
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Speak in English, Hindi, or Hinglish using push-to-talk or offline Wake Word. Enroll your voice in the Voice Lock tab.",
+            text = "English, Hindi, or Hinglish — voice or text. Tune voice & Arc Reactor wallpaper in the HUD tab.",
             style = MaterialTheme.typography.bodyMedium,
             color = JarvisColors.TextSecondary,
-            fontSize = 14.sp
+            fontSize = 13.5.sp
         )
         Spacer(modifier = Modifier.height(20.dp))
         Row(

@@ -11,20 +11,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object JarvisColors {
-    val Background = Color(0xFF090C10)
-    val Surface = Color(0xFF11161D)
-    val SurfaceElevated = Color(0xFF18202B)
-    val Border = Color(0xFF253040)
-    val Accent = Color(0xFF38BDF8)
-    val AccentMuted = Color(0xFF133043)
-    val ActiveGreen = Color(0xFF34D399)
-    val ActiveGreenBg = Color(0xFF0D2821)
+    val Background = Color(0xFF05080D)
+    val Surface = Color(0xFF0B111A)
+    val SurfaceElevated = Color(0xFF101925)
+    val Border = Color(0xFF1B2B3C)
+    val Accent = Color(0xFF00E5FF)
+    val AccentSoft = Color(0xFF67F0FF)
+    val AccentMuted = Color(0xFF082733)
+    val ActiveGreen = Color(0xFF2EE6A6)
+    val ActiveGreenBg = Color(0xFF07231C)
     val WarningAmber = Color(0xFFF59E0B)
     val WarningAmberBg = Color(0xFF2B1F0B)
-    val ErrorRed = Color(0xFFF87171)
-    val ErrorRedBg = Color(0xFF2E1416)
-    val TextPrimary = Color(0xFFE6EDF3)
-    val TextSecondary = Color(0xFF8B98A9)
+    val ErrorRed = Color(0xFFFF6B6B)
+    val ErrorRedBg = Color(0xFF2A1215)
+    val TextPrimary = Color(0xFFEAF6FF)
+    val TextSecondary = Color(0xFF7D95AB)
 }
 
 private val JarvisDarkColorScheme = darkColorScheme(
@@ -50,7 +51,7 @@ private val JarvisTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
-        letterSpacing = 1.4.sp
+        letterSpacing = 2.0.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -62,12 +63,13 @@ private val JarvisTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        letterSpacing = 0.2.sp
+        letterSpacing = 0.25.sp
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp
+        fontSize = 11.sp,
+        letterSpacing = 0.4.sp
     )
 )
 

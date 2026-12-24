@@ -1,6 +1,8 @@
 package com.jarvis.agent
 
 import android.Manifest
+import android.app.WallpaperManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,6 +13,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -28,9 +31,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.JarvisSession
+import com.jarvis.agent.agent.VoiceOption
+import com.jarvis.agent.agent.VoicePreset
+import com.jarvis.agent.agent.VoiceSettingsStore
+import com.jarvis.agent.glyph.GlyphController
+import com.jarvis.agent.service.ArcReactorState
+import com.jarvis.agent.service.ArcReactorWallpaperService
 import com.jarvis.agent.service.JarvisAccessibilityService
+import com.jarvis.agent.service.ReactorMode
+import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.service.WakeWordService
 import com.jarvis.agent.ui.JarvisRootShell
@@ -43,12 +53,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private val viewModel: JarvisViewModel by viewModels()
     private lateinit var shizukuManager: ShizukuManager
+    private lateinit var voiceSettingsStore: VoiceSettingsStore
+    private lateinit var glyphController: GlyphController
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingMicAction: PendingMicAction = PendingMicAction.NONE
     private var permissionsRevision = mutableIntStateOf(0)
+    private var availableVoicesState = mutableStateOf<List<VoiceOption>>(emptyList())
+    private var activeVoiceLabelState = mutableStateOf("Initializing voice engine…")
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -98,6 +112,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         )
 
         shizukuManager = ShizukuManager.getInstance(this).apply { initialize() }
+        voiceSettingsStore = VoiceSettingsStore.getInstance(this)
+        glyphController = GlyphController.getInstance(this).apply { initialize() }
+        ArcReactorState.loadTheme(this)
         JarvisSession.getInstance(this).prewarm()
         textToSpeech = TextToSpeech(this, this)
 
@@ -105,11 +122,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             JarvisTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceLockState by viewModel.voiceLockState.collectAsStateWithLifecycle()
+                val voiceSettings by voiceSettingsStore.settings.collectAsStateWithLifecycle()
+                val reactorTheme by ArcReactorState.theme.collectAsStateWithLifecycle()
+                val reactorMode by ArcReactorState.mode.collectAsStateWithLifecycle()
+                val glyphStatus by glyphController.status.collectAsStateWithLifecycle()
+                val glyphPattern by glyphController.activePattern.collectAsStateWithLifecycle()
+                val glyphNote by glyphController.lastNote.collectAsStateWithLifecycle()
                 val serviceInstance by JarvisAccessibilityService.instance.collectAsStateWithLifecycle()
                 val shizukuRunning by shizukuManager.isShizukuRunning.collectAsStateWithLifecycle()
                 val shizukuAuthorized by shizukuManager.hasPermission.collectAsStateWithLifecycle()
                 val shizukuBound by shizukuManager.isServiceBound.collectAsStateWithLifecycle()
                 val permTick by permissionsRevision
+                val availableVoices by availableVoicesState
+                val activeVoiceLabel by activeVoiceLabelState
 
                 var showOnboarding by remember {
                     mutableStateOf(!viewModel.isOnboardingCompleted())
@@ -129,6 +154,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shizukuInstalled = isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME)
                             permissionsRevision.intValue++
                             shizukuManager.refreshStatus()
+                            refreshVoiceMetadata()
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
@@ -186,6 +212,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     JarvisRootShell(
                         state = state,
                         voiceLockState = voiceLockState,
+                        voiceSettings = voiceSettings,
+                        activeVoiceLabel = activeVoiceLabel,
+                        availableVoices = availableVoices,
+                        reactorTheme = reactorTheme,
+                        reactorMode = reactorMode,
+                        glyphSupported = glyphController.isSupportedDevice,
+                        glyphStatus = glyphStatus,
+                        glyphActivePattern = glyphPattern,
+                        glyphNote = glyphNote,
                         serviceConnected = serviceInstance != null,
                         serviceEnabledInSettings = enabledInSettings,
                         shizukuRunning = shizukuRunning,
@@ -212,7 +247,38 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         onEnrollSample = ::handleEnrollSampleClick,
                         onTestVoice = ::handleTestVoiceClick,
                         onThresholdChange = viewModel::setVoiceLockThreshold,
-                        onResetVoiceprint = viewModel::resetVoiceprint
+                        onResetVoiceprint = viewModel::resetVoiceprint,
+                        onSelectVoicePreset = { preset ->
+                            voiceSettingsStore.setPreset(preset)
+                            refreshVoiceMetadata()
+                        },
+                        onSelectCustomVoice = { voiceName ->
+                            voiceSettingsStore.setCustomVoice(voiceName)
+                            refreshVoiceMetadata()
+                        },
+                        onVoicePitchChange = voiceSettingsStore::setPitch,
+                        onVoiceRateChange = voiceSettingsStore::setSpeechRate,
+                        onResetVoiceDefaults = {
+                            voiceSettingsStore.resetDefaults()
+                            refreshVoiceMetadata()
+                        },
+                        onPreviewVoice = ::previewVoice,
+                        onReactorThemeChange = { newTheme ->
+                            ArcReactorState.setTheme(this@MainActivity, newTheme)
+                        },
+                        onSetWallpaperClick = ::launchArcReactorWallpaperPicker,
+                        onGlyphPatternClick = { pattern, brightness ->
+                            val res = if (brightness != null && (pattern == "torch" || pattern == "on")) {
+                                glyphController.setLightState("on", brightness)
+                            } else if (pattern == "battery") {
+                                glyphController.showBatteryOnGlyph()
+                            } else {
+                                glyphController.setPattern(pattern)
+                            }
+                            if (!res.success) {
+                                viewModel.postSystemNote(res.message)
+                            }
+                        }
                     )
                 }
             }
@@ -221,15 +287,44 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            val langResult = textToSpeech?.setLanguage(AppLanguage.LOCALE_EN_IN)
-            ttsReady = langResult != TextToSpeech.LANG_MISSING_DATA &&
-                langResult != TextToSpeech.LANG_NOT_SUPPORTED
-            if (ttsReady) {
-                textToSpeech?.setSpeechRate(TTS_SPEECH_RATE)
+            ttsReady = true
+            textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    ArcReactorState.setMode(ReactorMode.SPEAKING)
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                }
+            })
+            refreshVoiceMetadata()
+            textToSpeech?.let { tts ->
+                voiceSettingsStore.applyToTts(
+                    tts = tts,
+                    replyText = VoiceSettingsStore.PREVIEW_LINE,
+                    selectedLanguage = viewModel.uiState.value.selectedLanguage
+                )
             }
         } else {
             ttsReady = false
+            activeVoiceLabelState.value = "TTS engine unavailable"
         }
+    }
+
+    private fun refreshVoiceMetadata() {
+        val tts = textToSpeech
+        if (!ttsReady || tts == null) return
+        availableVoicesState.value = VoiceSettingsStore.enumerateVoiceOptions(tts)
+        activeVoiceLabelState.value = voiceSettingsStore.resolveActiveLabel(tts)
     }
 
     private fun handleWakeWordToggle(enable: Boolean) {
@@ -414,20 +509,72 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val cleanText = message.replace(Regex("[*_`#]+"), "").trim()
         if (cleanText.isEmpty()) return
 
-        val targetLocale = AppLanguage.resolveTtsLocale(
+        voiceSettingsStore.applyToTts(
+            tts = tts,
             replyText = cleanText,
-            selected = viewModel.uiState.value.selectedLanguage
+            selectedLanguage = viewModel.uiState.value.selectedLanguage
         )
-        val langResult = tts.setLanguage(targetLocale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts.setLanguage(AppLanguage.LOCALE_EN_IN)
+        ArcReactorState.setMode(ReactorMode.SPEAKING)
+        glyphController.onSpeakingStarted()
+        val queued = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
+        if (queued == TextToSpeech.ERROR) {
+            ArcReactorState.setMode(ReactorMode.IDLE)
+            glyphController.onIdle()
         }
-        tts.setSpeechRate(TTS_SPEECH_RATE)
-        tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
+    }
+
+    private fun previewVoice() {
+        val tts = textToSpeech
+        if (!ttsReady || tts == null) {
+            viewModel.postSystemNote("Text-to-speech engine is not ready yet, sir.")
+            return
+        }
+        voiceSettingsStore.applyToTts(
+            tts = tts,
+            replyText = VoiceSettingsStore.PREVIEW_LINE,
+            selectedLanguage = viewModel.uiState.value.selectedLanguage
+        )
+        ArcReactorState.setMode(ReactorMode.SPEAKING)
+        glyphController.onSpeakingStarted()
+        val queued = tts.speak(
+            VoiceSettingsStore.PREVIEW_LINE,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "jarvis-preview"
+        )
+        if (queued == TextToSpeech.ERROR) {
+            ArcReactorState.setMode(ReactorMode.IDLE)
+            glyphController.onIdle()
+        }
+    }
+
+    private fun launchArcReactorWallpaperPicker() {
+        val directIntent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+            putExtra(
+                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                ComponentName(this@MainActivity, ArcReactorWallpaperService::class.java)
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(directIntent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            } catch (e: Exception) {
+                viewModel.postSystemNote("Unable to open live wallpaper picker on this device: ${e.message}")
+            }
+        }
     }
 
     private fun stopSpeaking() {
         textToSpeech?.stop()
+        ArcReactorState.setMode(ReactorMode.IDLE)
+        glyphController.onIdle()
     }
 
     private fun beginVoiceCapture() {
@@ -437,10 +584,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        if (speechRecognizer == null) {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                setRecognitionListener(voiceListener)
-            }
+        // Strict single-shot lifecycle: destroy any prior instance before opening the mic.
+        releasePushToTalkRecognizer()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(voiceListener)
         }
 
         val language = viewModel.uiState.value.selectedLanguage
@@ -453,13 +600,28 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         viewModel.setListening(true)
+        ArcReactorState.setMode(ReactorMode.LISTENING)
+        glyphController.onListeningStarted()
         speechRecognizer?.startListening(intent)
     }
 
     private fun stopVoiceCapture() {
-        if (viewModel.uiState.value.isListening) {
-            speechRecognizer?.cancel()
+        if (viewModel.uiState.value.isListening || speechRecognizer != null) {
+            releasePushToTalkRecognizer()
             viewModel.setListening(false)
+            ArcReactorState.setMode(ReactorMode.IDLE)
+            glyphController.onIdle()
+        }
+    }
+
+    private fun releasePushToTalkRecognizer() {
+        val sr = speechRecognizer ?: return
+        speechRecognizer = null
+        try {
+            sr.cancel()
+            sr.destroy()
+        } catch (_: Throwable) {
+            // Safe teardown.
         }
     }
 
@@ -473,6 +635,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val voiceListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             viewModel.setListening(true)
+            ArcReactorState.setMode(ReactorMode.LISTENING)
+            glyphController.onListeningStarted()
         }
 
         override fun onBeginningOfSpeech() = Unit
@@ -484,7 +648,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         override fun onError(error: Int) {
+            releasePushToTalkRecognizer()
             viewModel.setListening(false)
+            ArcReactorState.setMode(ReactorMode.IDLE)
+            glyphController.onIdle()
             WakeWordService.resumeAfterExternalMic(this@MainActivity)
             val reason = when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH,
@@ -501,6 +668,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         override fun onResults(results: Bundle?) {
+            releasePushToTalkRecognizer()
             viewModel.setListening(false)
             val spoken = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -509,6 +677,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             if (!spoken.isNullOrEmpty()) {
                 viewModel.submitCommand(rawCommand = spoken, onSpeakReply = ::speakOut)
             } else {
+                ArcReactorState.setMode(ReactorMode.IDLE)
+                glyphController.onIdle()
                 WakeWordService.resumeAfterExternalMic(this@MainActivity)
             }
         }
@@ -526,11 +696,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
-        speechRecognizer?.destroy()
-        speechRecognizer = null
+        releasePushToTalkRecognizer()
         textToSpeech?.stop()
         textToSpeech?.shutdown()
         textToSpeech = null
+        glyphController.release()
+        ArcReactorState.setMode(ReactorMode.IDLE)
         super.onDestroy()
     }
 

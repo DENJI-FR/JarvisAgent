@@ -21,6 +21,8 @@ import android.provider.Settings
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import com.jarvis.agent.BuildConfig
+import com.jarvis.agent.glyph.GlyphActionResult
+import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.service.JarvisAccessibilityService
 import com.jarvis.agent.service.ScreenElement
 import com.jarvis.agent.service.ShizukuManager
@@ -47,7 +49,8 @@ data class ToolExecutionResult(
 
 class ToolExecutor(
     private val context: Context,
-    private val shizukuManager: ShizukuManager = ShizukuManager.getInstance(context)
+    private val shizukuManager: ShizukuManager = ShizukuManager.getInstance(context),
+    private val glyphController: GlyphController = GlyphController.getInstance(context)
 ) {
 
     private val json = Json { encodeDefaults = false }
@@ -159,6 +162,19 @@ class ToolExecutor(
                 val page = args.stringArg("page") ?: return missingArg("page")
                 openSettingsPage(page)
             }
+
+            "set_glyph_light" -> {
+                val state = args.stringArg("state") ?: return missingArg("state")
+                val brightness = args.intArg("brightness")
+                glyphResult(glyphController.setLightState(state, brightness))
+            }
+
+            "set_glyph_pattern" -> {
+                val pattern = args.stringArg("pattern") ?: return missingArg("pattern")
+                glyphResult(glyphController.setPattern(pattern))
+            }
+
+            "show_battery_on_glyph" -> glyphResult(glyphController.showBatteryOnGlyph())
 
             "set_private_dns" -> {
                 val mode = args.stringArg("mode") ?: return missingArg("mode")
@@ -1180,6 +1196,18 @@ class ToolExecutor(
             summary = "Opened $panelLabel ($taskDescription)"
         )
     }
+
+    private fun glyphResult(result: GlyphActionResult): ToolExecutionResult = ToolExecutionResult(
+        success = result.success,
+        output = buildJsonObject {
+            put("success", result.success)
+            put("supported", result.supported)
+            put("pattern", result.pattern)
+            if (result.brightness != null) put("brightness", result.brightness)
+            if (result.success) put("message", result.message) else put("error", result.message)
+        },
+        summary = result.message.take(80)
+    )
 
     // ---- Internal Helpers ----
 

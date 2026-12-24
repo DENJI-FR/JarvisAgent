@@ -34,7 +34,9 @@ import com.jarvis.agent.MainActivity
 import com.jarvis.agent.R
 import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.JarvisSession
+import com.jarvis.agent.agent.VoiceSettingsStore
 import com.jarvis.agent.agent.WakeWordPhase
+import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.security.VoiceVerifier
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,8 +46,8 @@ import kotlin.math.sqrt
  * Offline wake-word foreground service.
  *
  * Unlike a continuous SpeechRecognizer loop, idle audio is captured purely in memory
- * via AudioRecord and processed locally using Picovoice Porcupine ("Jarvis") when
- * PICOVOICE_ACCESS_KEY is configured, or a local energy + zero-crossing speech-onset
+ * via AudioRecord and processed locally using Picovoice Porcupine ("Jarvis" / "Hey Jarvis")
+ * when PICOVOICE_ACCESS_KEY is configured, or a local energy + zero-crossing speech-onset
  * fallback detector otherwise. Raw audio is immediately discarded and never uploaded
  * or persisted. Single-shot SpeechRecognizer runs ONLY after a wake trigger (and optional
  * Voice Lock verification), then immediately destroys/releases the microphone.
@@ -55,6 +57,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var session: JarvisSession
     private lateinit var voiceVerifier: VoiceVerifier
+    private lateinit var glyphController: GlyphController
     private lateinit var notificationManager: NotificationManager
 
     private var porcupine: Porcupine? = null
@@ -81,6 +84,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         session = JarvisSession.getInstance(this)
         voiceVerifier = VoiceVerifier.getInstance(this)
+        glyphController = GlyphController.getInstance(this).apply { initialize() }
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannel()
 
@@ -198,10 +202,10 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun engineLabel(): String =
-        if (usingPorcupineEngine) "Offline Porcupine (\"Jarvis\")" else "Local speech-onset fallback"
+        if (usingPorcupineEngine) "Standby (Offline) · \"Hey Jarvis\" / \"Jarvis\"" else "Standby (Offline) · Local onset fallback"
 
     private fun engineStatusText(): String =
-        "Wake Word: ON · ${if (usingPorcupineEngine) "Porcupine offline" else "Local fallback"}"
+        "Standby (Offline) · ${if (usingPorcupineEngine) "Porcupine" else "Local fallback"}"
 
     private fun startInForeground(statusText: String) {
         val notification = buildNotification(statusText)
@@ -266,6 +270,21 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
     private fun updatePhase(phase: WakeWordPhase, customText: String? = null) {
         session.setWakeWordState(enabled = serviceActive.get(), phase = phase)
+        ArcReactorState.setMode(
+            when (phase) {
+                WakeWordPhase.CAPTURING_COMMAND -> ReactorMode.LISTENING
+                WakeWordPhase.PROCESSING -> ReactorMode.PROCESSING
+                WakeWordPhase.SPEAKING -> ReactorMode.SPEAKING
+                else -> ReactorMode.IDLE
+            }
+        )
+        when (phase) {
+            WakeWordPhase.CAPTURING_COMMAND -> glyphController.onListeningStarted()
+            WakeWordPhase.PROCESSING -> glyphController.onThinkingStarted()
+            WakeWordPhase.SPEAKING -> glyphController.onSpeakingStarted()
+            WakeWordPhase.REJECTED -> glyphController.onActionCompleted(success = false)
+            WakeWordPhase.IDLE_OFFLINE, WakeWordPhase.OFF -> glyphController.onIdle()
+        }
         if (serviceActive.get()) {
             val notifText = customText ?: when (phase) {
                 WakeWordPhase.IDLE_OFFLINE -> engineStatusText()
@@ -576,12 +595,11 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        val targetLocale = AppLanguage.resolveTtsLocale(cleanText, session.uiState.value.selectedLanguage)
-        val langResult = tts.setLanguage(targetLocale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts.setLanguage(AppLanguage.LOCALE_EN_IN)
-        }
-        tts.setSpeechRate(TTS_SPEECH_RATE)
+        VoiceSettingsStore.getInstance(this).applyToTts(
+            tts = tts,
+            replyText = cleanText,
+            selectedLanguage = session.uiState.value.selectedLanguage
+        )
 
         isSpeaking = true
         pendingAfterSpeak = onDone

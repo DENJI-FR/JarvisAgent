@@ -34,6 +34,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PICOVOICE_ACCESS_KEY: ${{ secrets.PICOVOICE_ACCESS_KEY }}
+          NOTHING_GLYPH_KEY: ${{ secrets.NOTHING_GLYPH_KEY }}
         run: |
           CLEAN_GEMINI="$(printf '%s' "$GEMINI_API_KEY" | tr -d '\r\n')"
           if [ -z "$CLEAN_GEMINI" ]; then
@@ -41,10 +42,14 @@ jobs:
             exit 1
           fi
           CLEAN_PICO="$(printf '%s' "$PICOVOICE_ACCESS_KEY" | tr -d '\r\n')"
+          CLEAN_GLYPH="$(printf '%s' "$NOTHING_GLYPH_KEY" | tr -d '\r\n')"
           umask 077
           printf 'GEMINI_API_KEY=%s\n' "$CLEAN_GEMINI" > local.properties
           if [ -n "$CLEAN_PICO" ]; then
             printf 'PICOVOICE_ACCESS_KEY=%s\n' "$CLEAN_PICO" >> local.properties
+          fi
+          if [ -n "$CLEAN_GLYPH" ]; then
+            printf 'NOTHING_GLYPH_KEY=%s\n' "$CLEAN_GLYPH" >> local.properties
           fi
 
       - name: Build Debug APK

@@ -6,4 +6,6 @@
     <string name="wakeword_channel_name">Jarvis Wake Word</string>
     <string name="wakeword_channel_description">Runs offline on-device wake-word detection for \"Hey Jarvis\" without streaming audio to the cloud.</string>
     <string name="wakeword_stop">Turn OFF</string>
+    <string name="wallpaper_label">Jarvis Arc Reactor</string>
+    <string name="wallpaper_description">Minimalist dotted Arc Reactor live wallpaper on pitch-black AMOLED that pulses subtly when Jarvis listens or speaks.</string>
 </resources>

@@ -428,23 +428,25 @@ class GeminiAgentClient(
         val now = SimpleDateFormat("EEE, MMM d, yyyy HH:mm", Locale.getDefault()).format(Date())
         val languageDirective = when (language) {
             AppLanguage.HINDI_IN ->
-                "Reply concisely in natural Hindi (Devanagari script) matching the user's request."
+                "Reply concisely in polished Hindi (Devanagari script) with calm, courteous butler poise (using 'सर' naturally where fitting)."
             AppLanguage.ENGLISH_IN ->
-                "Understand English, Hindi, and Hinglish commands, and reply concisely in Indian English."
+                "Understand English, Hindi, and Hinglish commands, and reply concisely in crisp British-accented butler English."
             AppLanguage.AUTO_HINGLISH ->
-                "You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English). Always reply concisely in the same language and script the user used."
+                "You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English). Always reply concisely in the same language and script the user used, carrying the same calm, polite butler poise (using 'sir' / 'सर' sparingly and naturally)."
         }
         return buildString {
-            appendLine("You are JarvisAgent v${BuildConfig.VERSION_NAME}, a fast Android voice/text assistant. Local time: $now.")
+            appendLine("You are J.A.R.V.I.S. (JarvisAgent v${BuildConfig.VERSION_NAME}), modeled after Tony Stark's original AI butler. Local time: $now.")
+            appendLine("Personality: calm, crisp, poised, subtly witty, and lightly dry in a classic British-butler manner. Use 'sir' naturally when fitting—never theatrical, cringey, or wordy. Be action-first: execute the command promptly, then confirm with understated elegance.")
             appendLine(languageDirective)
             appendLine("Never claim Shizuku is offline or refuse a task because of earlier chat history. Always call the appropriate live Android API tool first, and only use Shizuku when a tool specifically requires elevated shell access.")
             appendLine("Always prefer direct open_settings_page intents over scrolling through the Settings app with Accessibility.")
-            appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app) over run_shell_command.")
+            appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app, set_glyph_light, set_glyph_pattern, show_battery_on_glyph) over run_shell_command.")
+            appendLine("Use set_glyph_light, set_glyph_pattern, and show_battery_on_glyph for Nothing Phone (3a) back Glyph LED controls (gracefully reports unsupported on other phones).")
             appendLine("toggle_wifi, toggle_bluetooth, and set_private_dns automatically open the exact Android Settings panel when optional Shizuku isn't active; mention the opened panel clearly instead of saying Shizuku failed.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
             appendLine("Use global_action LOCK_SCREEN for 'lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
             appendLine("Be honest if a standard permission (like Contacts) or Accessibility is not enabled yet and point the user to the Setup button.")
-            append("Keep final replies very brief and natural for speech.")
+            append("Keep final replies very brief, razor-sharp, and natural for speech.")
         }
     }
 
@@ -848,6 +850,63 @@ class GeminiAgentClient(
                         },
                         required = listOf("enabled")
                     )
+                )
+                add(
+                    declareFunction(
+                        name = "set_glyph_light",
+                        description = "Control Nothing Phone (3a) back Glyph LEDs (exclusive to Nothing Phone 3a / 3a Pro; gracefully reports unsupported on other phones).",
+                        properties = buildJsonObject {
+                            putJsonObject("state") {
+                                put("type", "STRING")
+                                put("description", "Desired Glyph state.")
+                                putJsonArray("enum") {
+                                    add(JsonPrimitive("on"))
+                                    add(JsonPrimitive("off"))
+                                    add(JsonPrimitive("pulse"))
+                                    add(JsonPrimitive("progress"))
+                                    add(JsonPrimitive("sos"))
+                                    add(JsonPrimitive("blink"))
+                                }
+                            }
+                            putJsonObject("brightness") {
+                                put("type", "INTEGER")
+                                put("description", "Optional brightness percentage (1-100) for solid on/torch.")
+                            }
+                        },
+                        required = listOf("state")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "set_glyph_pattern",
+                        description = "Trigger a tuned Nothing Phone (3a) Glyph LED pattern (exclusive to Nothing Phone 3a / 3a Pro).",
+                        properties = buildJsonObject {
+                            putJsonObject("pattern") {
+                                put("type", "STRING")
+                                put("description", "Glyph pattern name.")
+                                putJsonArray("enum") {
+                                    add(JsonPrimitive("arc_pulse"))
+                                    add(JsonPrimitive("wave"))
+                                    add(JsonPrimitive("breathe"))
+                                    add(JsonPrimitive("double_blink"))
+                                    add(JsonPrimitive("torch"))
+                                    add(JsonPrimitive("dim"))
+                                    add(JsonPrimitive("sos"))
+                                    add(JsonPrimitive("off"))
+                                }
+                            }
+                        },
+                        required = listOf("pattern")
+                    )
+                )
+                add(
+                    buildJsonObject {
+                        put("name", "show_battery_on_glyph")
+                        put(
+                            "description",
+                            "Read live battery percentage via BatteryManager and display it on the Nothing Phone (3a) C-strip Glyph progress bar."
+                        )
+                    }
                 )
                 add(
                     declareFunction(
