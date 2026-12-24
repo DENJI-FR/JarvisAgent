@@ -42,6 +42,9 @@ class ShizukuManager private constructor(context: Context) {
     @Volatile
     private var pendingBind: CompletableDeferred<IShellService?>? = null
 
+    @Volatile
+    private var pendingBindStartedAtMs: Long = 0L
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(appContext.packageName, ShellUserService::class.java.name)
@@ -88,6 +91,7 @@ class ShizukuManager private constructor(context: Context) {
                 _isServiceBound.value = active != null
                 waiter = pendingBind
                 pendingBind = null
+                pendingBindStartedAtMs = 0L
             }
             waiter?.complete(active)
         }
@@ -99,6 +103,7 @@ class ShizukuManager private constructor(context: Context) {
                 _isServiceBound.value = false
                 waiter = pendingBind
                 pendingBind = null
+                pendingBindStartedAtMs = 0L
             }
             waiter?.complete(null)
         }
@@ -163,31 +168,7 @@ class ShizukuManager private constructor(context: Context) {
     }
 
     fun bindShellService() {
-        if (!isShizukuBinderAlive() || !checkPermissionSafely()) return
-
-        synchronized(stateLock) {
-            if (isBinderValid(shellService)) {
-                _isServiceBound.value = true
-                return
-            }
-            if (pendingBind != null && pendingBind?.isActive == true) {
-                return
-            }
-            pendingBind = CompletableDeferred()
-        }
-
-        try {
-            Shizuku.bindUserService(userServiceArgs, serviceConnection)
-        } catch (_: Throwable) {
-            val waiter: CompletableDeferred<IShellService?>?
-            synchronized(stateLock) {
-                shellService = null
-                _isServiceBound.value = false
-                waiter = pendingBind
-                pendingBind = null
-            }
-            waiter?.complete(null)
-        }
+        initiateBind()
     }
 
     fun unbindShellService() {
@@ -202,8 +183,8 @@ class ShizukuManager private constructor(context: Context) {
 
     /**
      * Executes a shell command through the bound Shizuku UserService (UID 2000 / ADB shell).
-     * Returns a clean error message prefixed with "ERROR" when Shizuku is offline, unauthorized,
-     * times out, or fails.
+     * If Shizuku is running and authorized but the UserService is not bound yet, waits up to
+     * [BIND_TIMEOUT_MS] for [bindShellService] to complete before returning an error.
      */
     suspend fun executeShell(command: String): String {
         val trimmed = command.trim()
@@ -216,16 +197,19 @@ class ShizukuManager private constructor(context: Context) {
             return "ERROR [SHIZUKU_OFFLINE]: Shizuku is not running (it stops after a phone reboot). " +
                 "Reconnect via Windows PC USB debugging and run: $SHIZUKU_START_COMMAND"
         }
+        _isShizukuRunning.value = true
 
         if (!checkPermissionSafely()) {
             _hasPermission.value = false
+            clearBoundService()
             return "ERROR [SHIZUKU_UNAUTHORIZED]: Shizuku is running, but JarvisAgent needs permission. " +
                 "Tap the Shizuku status pill ('Tap to Authorize') in JarvisAgent."
         }
+        _hasPermission.value = true
 
-        val service = ensureBoundService()
-            ?: return "ERROR [SHIZUKU_BIND_FAILED]: Could not bind to ShellUserService within ${BIND_TIMEOUT_MS / 1000}s. " +
-                "Make sure Shizuku is running properly and try again."
+        val service = ensureBoundService(BIND_TIMEOUT_MS)
+            ?: return "ERROR [SHIZUKU_BIND_FAILED]: Shizuku is running and authorized, but binding to " +
+                "ShellUserService timed out after ${BIND_TIMEOUT_MS / 1000}s. Try again or tap the Shizuku pill to retry."
 
         return withContext(Dispatchers.IO) {
             val result = withTimeoutOrNull(COMMAND_TIMEOUT_MS) {
@@ -244,48 +228,106 @@ class ShizukuManager private constructor(context: Context) {
         }
     }
 
-    private suspend fun ensureBoundService(): IShellService? {
-        val current = shellService
-        if (isBinderValid(current)) {
-            _isServiceBound.value = true
-            return current
-        }
+    private fun initiateBind(): CompletableDeferred<IShellService?>? {
+        if (!isShizukuBinderAlive() || !checkPermissionSafely()) return null
 
         val waiter: CompletableDeferred<IShellService?>
         val shouldBind: Boolean
+        val now = System.currentTimeMillis()
+        val staleWaiter: CompletableDeferred<IShellService?>?
         synchronized(stateLock) {
             val existing = shellService
             if (isBinderValid(existing)) {
                 _isServiceBound.value = true
-                return existing
+                return null
             }
+            shellService = null
+            _isServiceBound.value = false
+
             val inFlight = pendingBind
-            if (inFlight != null && inFlight.isActive) {
-                waiter = inFlight
+            val inFlightFresh = inFlight != null &&
+                inFlight.isActive &&
+                (now - pendingBindStartedAtMs) < BIND_TIMEOUT_MS
+            if (inFlightFresh) {
+                waiter = inFlight!!
+                staleWaiter = null
                 shouldBind = false
             } else {
+                staleWaiter = inFlight
                 waiter = CompletableDeferred()
                 pendingBind = waiter
+                pendingBindStartedAtMs = now
                 shouldBind = true
             }
         }
+        staleWaiter?.complete(null)
 
         if (shouldBind) {
             try {
                 Shizuku.bindUserService(userServiceArgs, serviceConnection)
             } catch (_: Throwable) {
                 synchronized(stateLock) {
-                    if (pendingBind === waiter) pendingBind = null
+                    if (pendingBind === waiter) {
+                        pendingBind = null
+                        pendingBindStartedAtMs = 0L
+                    }
+                    shellService = null
                     _isServiceBound.value = false
                 }
                 waiter.complete(null)
                 return null
             }
         }
+        return waiter
+    }
 
-        return withTimeoutOrNull(BIND_TIMEOUT_MS) {
+    private suspend fun ensureBoundService(timeoutMs: Long = BIND_TIMEOUT_MS): IShellService? {
+        val current = shellService
+        if (isBinderValid(current)) {
+            _isServiceBound.value = true
+            return current
+        }
+
+        val waiter = initiateBind() ?: run {
+            val bound = shellService
+            return if (isBinderValid(bound)) {
+                _isServiceBound.value = true
+                bound
+            } else {
+                null
+            }
+        }
+
+        val result = withTimeoutOrNull(timeoutMs) {
             waiter.await()
         }
+        if (result != null && isBinderValid(result)) {
+            _isServiceBound.value = true
+            return result
+        }
+
+        val recovered: IShellService?
+        val timedOut = result == null
+        synchronized(stateLock) {
+            val live = shellService
+            if (isBinderValid(live)) {
+                _isServiceBound.value = true
+                recovered = live
+            } else {
+                if (pendingBind === waiter) {
+                    pendingBind = null
+                    pendingBindStartedAtMs = 0L
+                }
+                shellService = null
+                _isServiceBound.value = false
+                recovered = null
+            }
+        }
+        if (recovered != null) return recovered
+        if (timedOut) {
+            waiter.complete(null)
+        }
+        return null
     }
 
     private fun isShizukuBinderAlive(): Boolean {
@@ -335,6 +377,7 @@ class ShizukuManager private constructor(context: Context) {
             _isServiceBound.value = false
             waiter = pendingBind
             pendingBind = null
+            pendingBindStartedAtMs = 0L
         }
         waiter?.complete(null)
     }
@@ -359,7 +402,7 @@ class ShizukuManager private constructor(context: Context) {
             "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"
 
         private const val REQUEST_CODE_SHIZUKU = 4041
-        private const val BIND_TIMEOUT_MS = 5_000L
+        private const val BIND_TIMEOUT_MS = 3_000L
         private const val COMMAND_TIMEOUT_MS = 18_000L
 
         @Volatile

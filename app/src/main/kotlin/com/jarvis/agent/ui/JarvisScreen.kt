@@ -306,7 +306,7 @@ private fun ChatTabContent(
                     shizukuBound -> "Connected"
                     else -> "Binding…"
                 },
-                isPositive = shizukuRunning && shizukuAuthorized,
+                isPositive = shizukuRunning && shizukuAuthorized && shizukuBound,
                 onClick = {
                     when {
                         !shizukuRunning -> showShizukuDialog = true

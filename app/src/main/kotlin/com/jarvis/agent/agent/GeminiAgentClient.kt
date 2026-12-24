@@ -439,7 +439,8 @@ class GeminiAgentClient(
             appendLine("Use tools for app launch, screen reading/clicking/typing/scrolling, alarms, torch, Private DNS, Wi-Fi, Bluetooth, and safe Shizuku shell commands.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
             appendLine("Use global_action LOCK_SCREEN for 'lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
-            appendLine("If Shizuku is offline, mention restarting via PC USB ADB or offer a Settings fallback. Be honest if Accessibility is disabled.")
+            appendLine("Always check live device state by calling a tool first; never assume Shizuku is offline based on earlier messages in the conversation history.")
+            appendLine("If a tool reports Shizuku is offline, mention restarting via PC USB ADB or offer a Settings fallback. Be honest if Accessibility is disabled.")
             append("Keep final replies very brief and natural for speech.")
         }
     }
