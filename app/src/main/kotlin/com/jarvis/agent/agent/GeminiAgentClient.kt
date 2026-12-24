@@ -41,11 +41,12 @@ data class ToolCallRecord(
 data class AgentRunResult(
     val reply: String,
     val toolCalls: List<ToolCallRecord>,
-    val error: String? = null
+    val error: String? = null,
+    val authError: Boolean = false
 )
 
 class GeminiAgentClient(
-    private val apiKey: String,
+    private val apiKeyProvider: suspend () -> String?,
     private val toolExecutor: ToolExecutor,
     private val model: String = DEFAULT_MODEL,
     private val maxSteps: Int = MAX_STEPS
@@ -119,8 +120,7 @@ class GeminiAgentClient(
 
     /**
      * Executes up to [maxSteps] Gemini generateContent turns for one user prompt.
-     * Raw model parts (including thoughtSignature and functionCall.id) stay untouched
-     * during the active turn so multi-step tool calling works on Gemini 3+ models.
+     * Decrypts the user's API key dynamically per request and never logs or persists it.
      */
     suspend fun runAgent(
         userPrompt: String,
@@ -128,11 +128,13 @@ class GeminiAgentClient(
         onStatusUpdate: (String) -> Unit = {},
         onToolCompleted: (ToolCallRecord) -> Unit = {}
     ): AgentRunResult {
-        if (apiKey.isBlank() || apiKey == PLACEHOLDER_API_KEY) {
+        val activeKey = apiKeyProvider()?.trim().orEmpty()
+        if (activeKey.isEmpty()) {
             return AgentRunResult(
-                reply = "Add GEMINI_API_KEY=your_key to local.properties and rebuild before sending commands.",
+                reply = "No Gemini API key configured, sir. Tap 'Enter API Key' below to unlock AI chat.",
                 toolCalls = emptyList(),
-                error = "Missing API key"
+                error = "Missing API key",
+                authError = true
             )
         }
 
@@ -153,7 +155,14 @@ class GeminiAgentClient(
             onStatusUpdate(if (step == 1) "Running…" else "Step $step/$maxSteps…")
 
             val responseJson = try {
-                callGenerateContent(baseHistory + turnContents, language)
+                callGenerateContent(activeKey, baseHistory + turnContents, language)
+            } catch (e: GeminiAuthException) {
+                return AgentRunResult(
+                    reply = "Your Gemini API key was rejected (HTTP ${e.httpCode}). It may be invalid, restricted, or revoked — tap below to re-enter your key.",
+                    toolCalls = executedTools,
+                    error = "HTTP ${e.httpCode}: API key rejected",
+                    authError = true
+                )
             } catch (e: Exception) {
                 val message = e.message ?: "Network error contacting Gemini API."
                 return AgentRunResult(
@@ -261,6 +270,7 @@ class GeminiAgentClient(
     }
 
     private suspend fun callGenerateContent(
+        apiKey: String,
         contents: List<JsonObject>,
         language: AppLanguage
     ): JsonObject =
@@ -300,6 +310,9 @@ class GeminiAgentClient(
             sharedHttpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (response.code == 400 || response.code == 401 || response.code == 403) {
+                        throw GeminiAuthException(response.code, extractErrorMessage(rawBody))
+                    }
                     throw IOException("HTTP ${response.code}: ${extractErrorMessage(rawBody)}")
                 }
                 if (rawBody.isBlank()) {
@@ -308,6 +321,8 @@ class GeminiAgentClient(
                 json.parseToJsonElement(rawBody).jsonObject
             }
         }
+
+    private class GeminiAuthException(val httpCode: Int, message: String) : IOException(message)
 
     private fun ensureModelRole(content: JsonObject): JsonObject {
         if (content.containsKey("role")) return content
@@ -948,7 +963,6 @@ class GeminiAgentClient(
         // Minimal thinking skips extra reasoning latency on direct phone actions.
         const val DEFAULT_THINKING_LEVEL = "MINIMAL"
         const val MAX_STEPS = 12
-        const val PLACEHOLDER_API_KEY = "YOUR_GEMINI_API_KEY_HERE"
 
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
         private const val PREWARM_URL = "https://generativelanguage.googleapis.com/"

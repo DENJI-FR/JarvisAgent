@@ -30,26 +30,22 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Write local.properties
+      - name: Write optional SDK keys to local.properties
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PICOVOICE_ACCESS_KEY: ${{ secrets.PICOVOICE_ACCESS_KEY }}
           NOTHING_GLYPH_KEY: ${{ secrets.NOTHING_GLYPH_KEY }}
         run: |
-          CLEAN_GEMINI="$(printf '%s' "$GEMINI_API_KEY" | tr -d '\r\n')"
-          if [ -z "$CLEAN_GEMINI" ]; then
-            echo "::error::GEMINI_API_KEY repository secret is missing or empty."
-            exit 1
-          fi
           CLEAN_PICO="$(printf '%s' "$PICOVOICE_ACCESS_KEY" | tr -d '\r\n')"
           CLEAN_GLYPH="$(printf '%s' "$NOTHING_GLYPH_KEY" | tr -d '\r\n')"
-          umask 077
-          printf 'GEMINI_API_KEY=%s\n' "$CLEAN_GEMINI" > local.properties
-          if [ -n "$CLEAN_PICO" ]; then
-            printf 'PICOVOICE_ACCESS_KEY=%s\n' "$CLEAN_PICO" >> local.properties
-          fi
-          if [ -n "$CLEAN_GLYPH" ]; then
-            printf 'NOTHING_GLYPH_KEY=%s\n' "$CLEAN_GLYPH" >> local.properties
+          if [ -n "$CLEAN_PICO" ] || [ -n "$CLEAN_GLYPH" ]; then
+            umask 077
+            : > local.properties
+            if [ -n "$CLEAN_PICO" ]; then
+              printf 'PICOVOICE_ACCESS_KEY=%s\n' "$CLEAN_PICO" >> local.properties
+            fi
+            if [ -n "$CLEAN_GLYPH" ]; then
+              printf 'NOTHING_GLYPH_KEY=%s\n' "$CLEAN_GLYPH" >> local.properties
+            fi
           fi
 
       - name: Build Debug APK
@@ -66,7 +62,7 @@ jobs:
         run: |
           VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')"
           if [ -z "$VERSION" ]; then
-            VERSION="2.01"
+            VERSION="2.21"
           fi
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
@@ -89,7 +85,8 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: JarvisAgent ${{ steps.meta.outputs.tag }}
           body: |
-            Standalone debug APK built from commit `${{ github.sha }}` (workflow run #${{ github.run_number }}).
+            Standalone shareable BYOK debug APK built from commit `${{ github.sha }}` (workflow run #${{ github.run_number }}).
+            No Gemini API key is embedded — each user enters their own key on first launch (encrypted on-device with Tink AES256-GCM + Android Keystore + DataStore).
             Download **${{ steps.meta.outputs.apk_name }}** directly below (no unzipping required).
           files: ${{ steps.meta.outputs.apk_path }}
           make_latest: 'true'

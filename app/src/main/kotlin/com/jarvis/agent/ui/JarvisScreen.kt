@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -149,6 +150,7 @@ fun JarvisRootShell(
     shizukuAuthorized: Boolean,
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
+    onOpenApiKeySettings: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
@@ -190,10 +192,12 @@ fun JarvisRootShell(
         DashboardHeader(
             modelName = "${reactorMode.label} // ${state.modelName}",
             selectedLanguage = state.selectedLanguage,
+            apiKeyConfigured = state.apiKeyConfigured,
             voiceLockEnabled = voiceLockState.enabled,
             ttsEnabled = state.ttsEnabled,
             hasMessages = state.entries.isNotEmpty(),
             showChatControls = activeTab == AppTab.CHAT,
+            onOpenApiKeySettings = onOpenApiKeySettings,
             onOpenSetup = onOpenSetup,
             onLanguageSelected = onLanguageSelected,
             onTtsToggle = onTtsToggle,
@@ -212,6 +216,7 @@ fun JarvisRootShell(
                     shizukuBound = shizukuBound,
                     shizukuInstalled = shizukuInstalled,
                     voiceLockEnabled = voiceLockState.enabled,
+                    onOpenApiKeySettings = onOpenApiKeySettings,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                     onRequestShizukuPermission = onRequestShizukuPermission,
                     onBindShizukuService = onBindShizukuService,
@@ -345,6 +350,7 @@ private fun ChatTabContent(
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
     voiceLockEnabled: Boolean,
+    onOpenApiKeySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onBindShizukuService: () -> Unit,
@@ -431,6 +437,7 @@ private fun ChatTabContent(
 
         if (!state.apiKeyConfigured) {
             ApiKeyWarningBanner(
+                onClick = onOpenApiKeySettings,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
         }
@@ -455,7 +462,10 @@ private fun ChatTabContent(
                     items(items = state.entries, key = { it.id }) { entry ->
                         when (entry) {
                             is ChatEntry.User -> UserBubble(text = entry.text)
-                            is ChatEntry.Assistant -> AssistantBubble(entry = entry)
+                            is ChatEntry.Assistant -> AssistantBubble(
+                                entry = entry,
+                                onReenterApiKey = onOpenApiKeySettings
+                            )
                         }
                     }
 
@@ -487,10 +497,12 @@ private fun ChatTabContent(
 private fun DashboardHeader(
     modelName: String,
     selectedLanguage: AppLanguage,
+    apiKeyConfigured: Boolean,
     voiceLockEnabled: Boolean,
     ttsEnabled: Boolean,
     hasMessages: Boolean,
     showChatControls: Boolean,
+    onOpenApiKeySettings: () -> Unit,
     onOpenSetup: () -> Unit,
     onLanguageSelected: (AppLanguage) -> Unit,
     onTtsToggle: () -> Unit,
@@ -542,39 +554,51 @@ private fun DashboardHeader(
             }
 
             IconButton(
+                onClick = onOpenApiKeySettings,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = "API Key Settings",
+                    tint = if (apiKeyConfigured) JarvisColors.ActiveGreen else JarvisColors.WarningAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
                 onClick = onOpenSetup,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
                     contentDescription = "Setup & Permissions",
                     tint = JarvisColors.TextSecondary,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
             if (showChatControls) {
                 IconButton(
                     onClick = onTtsToggle,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         imageVector = if (ttsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                         contentDescription = if (ttsEnabled) "Mute spoken replies" else "Speak replies aloud",
                         tint = if (ttsEnabled) JarvisColors.Accent else JarvisColors.TextSecondary,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(
                     onClick = onClearChat,
                     enabled = hasMessages,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Clear conversation",
                         tint = if (hasMessages) JarvisColors.TextSecondary else JarvisColors.Border,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -938,28 +962,36 @@ private fun ShizukuSetupDialog(
 }
 
 @Composable
-private fun ApiKeyWarningBanner(modifier: Modifier = Modifier) {
+private fun ApiKeyWarningBanner(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        color = JarvisColors.ErrorRedBg,
-        border = BorderStroke(1.dp, JarvisColors.ErrorRed.copy(alpha = 0.35f))
+        color = JarvisColors.WarningAmber.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, JarvisColors.WarningAmber.copy(alpha = 0.45f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Rounded.WarningAmber,
+                imageVector = Icons.Rounded.Key,
                 contentDescription = null,
-                tint = JarvisColors.ErrorRed,
+                tint = JarvisColors.WarningAmber,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Set GEMINI_API_KEY in local.properties and rebuild.",
+                text = "Offline controls only — tap to add your Gemini API key",
                 style = MaterialTheme.typography.labelMedium,
-                color = JarvisColors.ErrorRed
+                color = JarvisColors.WarningAmber,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1051,7 +1083,10 @@ private fun UserBubble(text: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AssistantBubble(entry: ChatEntry.Assistant) {
+private fun AssistantBubble(
+    entry: ChatEntry.Assistant,
+    onReenterApiKey: () -> Unit
+) {
     val borderColor = if (entry.isError) {
         JarvisColors.ErrorRed.copy(alpha = 0.35f)
     } else {
@@ -1082,13 +1117,50 @@ private fun AssistantBubble(entry: ChatEntry.Assistant) {
             color = if (entry.isError) JarvisColors.ErrorRedBg else JarvisColors.Surface,
             border = BorderStroke(1.dp, borderColor)
         ) {
-            SelectionContainer {
-                Text(
-                    text = entry.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (entry.isError) JarvisColors.ErrorRed else JarvisColors.TextPrimary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+            Column {
+                SelectionContainer {
+                    Text(
+                        text = entry.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (entry.isError) JarvisColors.ErrorRed else JarvisColors.TextPrimary,
+                        modifier = Modifier.padding(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 10.dp,
+                            bottom = if (entry.needsApiKeyAction) 6.dp else 10.dp
+                        )
+                    )
+                }
+                if (entry.needsApiKeyAction) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 12.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onReenterApiKey,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = JarvisColors.Accent,
+                                contentColor = JarvisColors.Background
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Re-enter API Key",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
             }
         }
     }

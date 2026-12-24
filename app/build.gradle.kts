@@ -14,17 +14,6 @@ val localProperties = Properties().apply {
     }
 }
 
-val rawGeminiApiKey: String = localProperties
-    .getProperty("GEMINI_API_KEY")
-    ?.trim()
-    ?.removeSurrounding("\"")
-    ?.takeIf { it.isNotEmpty() }
-    ?: "YOUR_GEMINI_API_KEY_HERE"
-
-val escapedGeminiApiKey: String = rawGeminiApiKey
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-
 val rawPicovoiceKey: String = localProperties
     .getProperty("PICOVOICE_ACCESS_KEY")
     ?.trim()
@@ -55,10 +44,9 @@ android {
         applicationId = "com.jarvis.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 204
-        versionName = "2.20"
+        versionCode = 205
+        versionName = "2.21"
 
-        buildConfigField("String", "GEMINI_API_KEY", "\"$escapedGeminiApiKey\"")
         buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$escapedPicovoiceKey\"")
         buildConfigField("String", "NOTHING_GLYPH_KEY", "\"$escapedGlyphKey\"")
         manifestPlaceholders["NOTHING_GLYPH_KEY"] = rawGlyphKey
@@ -114,6 +102,9 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+
+    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.tink.android)
 
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)

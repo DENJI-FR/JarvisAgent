@@ -3,6 +3,7 @@ package com.jarvis.agent.agent
 import android.content.Context
 import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.glyph.GlyphController
+import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ReactorMode
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +29,8 @@ sealed interface ChatEntry {
         override val id: String = UUID.randomUUID().toString(),
         val text: String,
         val toolCalls: List<ToolCallRecord> = emptyList(),
-        val isError: Boolean = false
+        val isError: Boolean = false,
+        val needsApiKeyAction: Boolean = false
     ) : ChatEntry
 }
 
@@ -55,8 +57,7 @@ data class JarvisUiState(
     val wakeEngineLabel: String = "Standby (Offline) · Hey Jarvis / Jarvis",
     val selectedLanguage: AppLanguage = AppLanguage.AUTO_HINGLISH,
     val modelName: String = GeminiAgentClient.DEFAULT_MODEL,
-    val apiKeyConfigured: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank() &&
-        BuildConfig.GEMINI_API_KEY != GeminiAgentClient.PLACEHOLDER_API_KEY
+    val apiKeyConfigured: Boolean = false
 )
 
 /**
@@ -66,11 +67,12 @@ class JarvisSession private constructor(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val apiKeyManager = ApiKeyManager.getInstance(context.applicationContext)
     private val glyphController = GlyphController.getInstance(context.applicationContext)
     private val toolExecutor = ToolExecutor(context.applicationContext, glyphController = glyphController)
     private val fastRouter = FastCommandRouter(toolExecutor)
     private val agentClient = GeminiAgentClient(
-        apiKey = BuildConfig.GEMINI_API_KEY,
+        apiKeyProvider = apiKeyManager::getApiKey,
         toolExecutor = toolExecutor
     )
 
@@ -83,8 +85,17 @@ class JarvisSession private constructor(context: Context) {
 
     private var activeJob: Job? = null
 
+    init {
+        scope.launch {
+            apiKeyManager.state.collect { keyState ->
+                _uiState.update { it.copy(apiKeyConfigured = keyState.hasKey) }
+            }
+        }
+    }
+
     fun prewarm() {
         scope.launch {
+            apiKeyManager.initialize()
             agentClient.prewarmConnection()
         }
     }
@@ -222,6 +233,26 @@ class JarvisSession private constructor(context: Context) {
                 return@launch
             }
 
+            if (!apiKeyManager.hasApiKey()) {
+                val lockedMsg = "AI chat is locked in offline mode. Add your Gemini API key to unlock natural-language commands (local controls like flashlight, Wi-Fi panel, timers, and apps still work)."
+                _uiState.update { current ->
+                    current.copy(
+                        entries = current.entries + ChatEntry.Assistant(
+                            text = lockedMsg,
+                            isError = true,
+                            needsApiKeyAction = true
+                        ),
+                        isRunning = false,
+                        statusLine = "",
+                        liveToolCalls = emptyList()
+                    )
+                }
+                ArcReactorState.setMode(ReactorMode.IDLE)
+                glyphController.onIdle()
+                onFinished(lockedMsg)
+                return@launch
+            }
+
             val result = agentClient.runAgent(
                 userPrompt = prompt,
                 language = currentLanguage,
@@ -240,7 +271,8 @@ class JarvisSession private constructor(context: Context) {
                     entries = current.entries + ChatEntry.Assistant(
                         text = result.reply,
                         toolCalls = result.toolCalls,
-                        isError = result.error != null
+                        isError = result.error != null,
+                        needsApiKeyAction = result.authError
                     ),
                     isRunning = false,
                     statusLine = "",

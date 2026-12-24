@@ -20,12 +20,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -36,6 +42,7 @@ import com.jarvis.agent.agent.VoiceOption
 import com.jarvis.agent.agent.VoicePreset
 import com.jarvis.agent.agent.VoiceSettingsStore
 import com.jarvis.agent.glyph.GlyphController
+import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ArcReactorWallpaperService
 import com.jarvis.agent.service.JarvisAccessibilityService
@@ -43,10 +50,12 @@ import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.service.WakeWordService
+import com.jarvis.agent.ui.ApiKeySetupScreen
 import com.jarvis.agent.ui.JarvisRootShell
 import com.jarvis.agent.ui.JarvisViewModel
 import com.jarvis.agent.ui.OnboardingScreen
 import com.jarvis.agent.ui.OnboardingStatus
+import com.jarvis.agent.ui.theme.JarvisColors
 import com.jarvis.agent.ui.theme.JarvisTheme
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -122,6 +131,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             JarvisTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceLockState by viewModel.voiceLockState.collectAsStateWithLifecycle()
+                val apiKeyState by viewModel.apiKeyState.collectAsStateWithLifecycle()
+                val apiKeyValidating by viewModel.apiKeyValidating.collectAsStateWithLifecycle()
+                val apiKeyFeedback by viewModel.apiKeyFeedback.collectAsStateWithLifecycle()
                 val voiceSettings by voiceSettingsStore.settings.collectAsStateWithLifecycle()
                 val reactorTheme by ArcReactorState.theme.collectAsStateWithLifecycle()
                 val reactorMode by ArcReactorState.mode.collectAsStateWithLifecycle()
@@ -136,6 +148,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val availableVoices by availableVoicesState
                 val activeVoiceLabel by activeVoiceLabelState
 
+                var offlineOnlyMode by remember { mutableStateOf(false) }
+                var showApiKeySettings by remember { mutableStateOf(false) }
                 var showOnboarding by remember {
                     mutableStateOf(!viewModel.isOnboardingCompleted())
                 }
@@ -161,127 +175,187 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                if (showOnboarding) {
-                    val onboardingStatus = remember(
-                        permTick,
-                        serviceInstance,
-                        enabledInSettings,
-                        shizukuRunning,
-                        shizukuAuthorized,
-                        shizukuBound,
-                        shizukuInstalled
-                    ) {
-                        OnboardingStatus(
-                            hasMicPermission = hasMicPermission(),
-                            hasContactsPermission = hasContactsPermission(),
-                            hasNotificationsPermission = hasNotificationsPermission(),
-                            accessibilityConnected = serviceInstance != null,
-                            accessibilityEnabledInSettings = enabledInSettings,
-                            shizukuRunning = shizukuRunning,
-                            shizukuAuthorized = shizukuAuthorized,
-                            shizukuBound = shizukuBound,
-                            shizukuInstalled = shizukuInstalled
+                when {
+                    !apiKeyState.loaded -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(JarvisColors.Background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = JarvisColors.Accent)
+                        }
+                    }
+
+                    showApiKeySettings || (!apiKeyState.hasKey && !offlineOnlyMode) -> {
+                        ApiKeySetupScreen(
+                            apiKeyState = apiKeyState,
+                            isValidating = apiKeyValidating,
+                            feedbackMessage = apiKeyFeedback?.first,
+                            feedbackIsError = apiKeyFeedback?.second == true,
+                            canDismiss = showApiKeySettings && (apiKeyState.hasKey || offlineOnlyMode),
+                            onBack = {
+                                viewModel.clearApiKeyFeedback()
+                                showApiKeySettings = false
+                            },
+                            onGetFreeKey = ::openAiStudioKeyPage,
+                            onValidateAndSave = { enteredKey ->
+                                viewModel.validateAndSaveApiKey(enteredKey) {
+                                    offlineOnlyMode = false
+                                    showApiKeySettings = false
+                                }
+                            },
+                            onWipeKey = {
+                                viewModel.wipeApiKey()
+                                offlineOnlyMode = true
+                            },
+                            onSkipToOffline = {
+                                viewModel.clearApiKeyFeedback()
+                                offlineOnlyMode = true
+                                showApiKeySettings = false
+                            }
                         )
                     }
 
-                    OnboardingScreen(
-                        status = onboardingStatus,
-                        onRequestMic = {
-                            pendingMicAction = PendingMicAction.ONBOARDING_ONLY
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                        onRequestContacts = {
-                            onboardingPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                        },
-                        onRequestNotifications = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                onboardingPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        },
-                        onRequestAllCore = ::requestAllCorePermissions,
-                        onOpenAccessibilitySettings = ::openAccessibilitySettings,
-                        onOpenAppInfoSettings = ::openAppInfoSettings,
-                        onRequestShizukuPermission = shizukuManager::requestPermission,
-                        onOpenShizukuApp = ::openShizukuApp,
-                        onFinish = {
-                            viewModel.markOnboardingCompleted()
-                            showOnboarding = false
+                    showOnboarding -> {
+                        val onboardingStatus = remember(
+                            permTick,
+                            serviceInstance,
+                            enabledInSettings,
+                            shizukuRunning,
+                            shizukuAuthorized,
+                            shizukuBound,
+                            shizukuInstalled
+                        ) {
+                            OnboardingStatus(
+                                hasMicPermission = hasMicPermission(),
+                                hasContactsPermission = hasContactsPermission(),
+                                hasNotificationsPermission = hasNotificationsPermission(),
+                                accessibilityConnected = serviceInstance != null,
+                                accessibilityEnabledInSettings = enabledInSettings,
+                                shizukuRunning = shizukuRunning,
+                                shizukuAuthorized = shizukuAuthorized,
+                                shizukuBound = shizukuBound,
+                                shizukuInstalled = shizukuInstalled
+                            )
                         }
-                    )
-                } else {
-                    JarvisRootShell(
-                        state = state,
-                        voiceLockState = voiceLockState,
-                        voiceSettings = voiceSettings,
-                        activeVoiceLabel = activeVoiceLabel,
-                        availableVoices = availableVoices,
-                        reactorTheme = reactorTheme,
-                        reactorMode = reactorMode,
-                        glyphSupported = glyphController.isSupportedDevice,
-                        glyphStatus = glyphStatus,
-                        glyphActivePattern = glyphPattern,
-                        glyphNote = glyphNote,
-                        serviceConnected = serviceInstance != null,
-                        serviceEnabledInSettings = enabledInSettings,
-                        shizukuRunning = shizukuRunning,
-                        shizukuAuthorized = shizukuAuthorized,
-                        shizukuBound = shizukuBound,
-                        shizukuInstalled = shizukuInstalled,
-                        onOpenSetup = { showOnboarding = true },
-                        onOpenAccessibilitySettings = ::openAccessibilitySettings,
-                        onRequestShizukuPermission = shizukuManager::requestPermission,
-                        onBindShizukuService = shizukuManager::bindShellService,
-                        onOpenShizukuApp = ::openShizukuApp,
-                        onWakeWordToggle = ::handleWakeWordToggle,
-                        onLanguageSelected = viewModel::setLanguage,
-                        onInputChange = viewModel::onInputChange,
-                        onSendClick = { submitAndSpeak() },
-                        onQuickPrompt = { prompt -> submitAndSpeak(prompt) },
-                        onMicToggle = ::handleMicToggle,
-                        onTtsToggle = ::handleTtsToggle,
-                        onClearChat = {
-                            stopSpeaking()
-                            viewModel.clearConversation()
-                        },
-                        onVoiceLockToggle = viewModel::setVoiceLockEnabled,
-                        onEnrollSample = ::handleEnrollSampleClick,
-                        onTestVoice = ::handleTestVoiceClick,
-                        onThresholdChange = viewModel::setVoiceLockThreshold,
-                        onResetVoiceprint = viewModel::resetVoiceprint,
-                        onSelectVoicePreset = { preset ->
-                            voiceSettingsStore.setPreset(preset)
-                            refreshVoiceMetadata()
-                        },
-                        onSelectCustomVoice = { voiceName ->
-                            voiceSettingsStore.setCustomVoice(voiceName)
-                            refreshVoiceMetadata()
-                        },
-                        onVoicePitchChange = voiceSettingsStore::setPitch,
-                        onVoiceRateChange = voiceSettingsStore::setSpeechRate,
-                        onResetVoiceDefaults = {
-                            voiceSettingsStore.resetDefaults()
-                            refreshVoiceMetadata()
-                        },
-                        onPreviewVoice = ::previewVoice,
-                        onReactorThemeChange = { newTheme ->
-                            ArcReactorState.setTheme(this@MainActivity, newTheme)
-                        },
-                        onSetWallpaperClick = ::launchArcReactorWallpaperPicker,
-                        onGlyphPatternClick = { pattern, brightness ->
-                            val res = if (brightness != null && (pattern == "torch" || pattern == "on")) {
-                                glyphController.setLightState("on", brightness)
-                            } else if (pattern == "battery") {
-                                glyphController.showBatteryOnGlyph()
-                            } else {
-                                glyphController.setPattern(pattern)
+
+                        OnboardingScreen(
+                            status = onboardingStatus,
+                            onRequestMic = {
+                                pendingMicAction = PendingMicAction.ONBOARDING_ONLY
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            },
+                            onRequestContacts = {
+                                onboardingPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                            },
+                            onRequestNotifications = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    onboardingPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            onRequestAllCore = ::requestAllCorePermissions,
+                            onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                            onOpenAppInfoSettings = ::openAppInfoSettings,
+                            onRequestShizukuPermission = shizukuManager::requestPermission,
+                            onOpenShizukuApp = ::openShizukuApp,
+                            onFinish = {
+                                viewModel.markOnboardingCompleted()
+                                showOnboarding = false
                             }
-                            if (!res.success) {
-                                viewModel.postSystemNote(res.message)
+                        )
+                    }
+
+                    else -> {
+                        JarvisRootShell(
+                            state = state,
+                            voiceLockState = voiceLockState,
+                            voiceSettings = voiceSettings,
+                            activeVoiceLabel = activeVoiceLabel,
+                            availableVoices = availableVoices,
+                            reactorTheme = reactorTheme,
+                            reactorMode = reactorMode,
+                            glyphSupported = glyphController.isSupportedDevice,
+                            glyphStatus = glyphStatus,
+                            glyphActivePattern = glyphPattern,
+                            glyphNote = glyphNote,
+                            serviceConnected = serviceInstance != null,
+                            serviceEnabledInSettings = enabledInSettings,
+                            shizukuRunning = shizukuRunning,
+                            shizukuAuthorized = shizukuAuthorized,
+                            shizukuBound = shizukuBound,
+                            shizukuInstalled = shizukuInstalled,
+                            onOpenApiKeySettings = {
+                                viewModel.clearApiKeyFeedback()
+                                showApiKeySettings = true
+                            },
+                            onOpenSetup = { showOnboarding = true },
+                            onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                            onRequestShizukuPermission = shizukuManager::requestPermission,
+                            onBindShizukuService = shizukuManager::bindShellService,
+                            onOpenShizukuApp = ::openShizukuApp,
+                            onWakeWordToggle = ::handleWakeWordToggle,
+                            onLanguageSelected = viewModel::setLanguage,
+                            onInputChange = viewModel::onInputChange,
+                            onSendClick = { submitAndSpeak() },
+                            onQuickPrompt = { prompt -> submitAndSpeak(prompt) },
+                            onMicToggle = ::handleMicToggle,
+                            onTtsToggle = ::handleTtsToggle,
+                            onClearChat = {
+                                stopSpeaking()
+                                viewModel.clearConversation()
+                            },
+                            onVoiceLockToggle = viewModel::setVoiceLockEnabled,
+                            onEnrollSample = ::handleEnrollSampleClick,
+                            onTestVoice = ::handleTestVoiceClick,
+                            onThresholdChange = viewModel::setVoiceLockThreshold,
+                            onResetVoiceprint = viewModel::resetVoiceprint,
+                            onSelectVoicePreset = { preset ->
+                                voiceSettingsStore.setPreset(preset)
+                                refreshVoiceMetadata()
+                            },
+                            onSelectCustomVoice = { voiceName ->
+                                voiceSettingsStore.setCustomVoice(voiceName)
+                                refreshVoiceMetadata()
+                            },
+                            onVoicePitchChange = voiceSettingsStore::setPitch,
+                            onVoiceRateChange = voiceSettingsStore::setSpeechRate,
+                            onResetVoiceDefaults = {
+                                voiceSettingsStore.resetDefaults()
+                                refreshVoiceMetadata()
+                            },
+                            onPreviewVoice = ::previewVoice,
+                            onReactorThemeChange = { newTheme ->
+                                ArcReactorState.setTheme(this@MainActivity, newTheme)
+                            },
+                            onSetWallpaperClick = ::launchArcReactorWallpaperPicker,
+                            onGlyphPatternClick = { pattern, brightness ->
+                                val res = if (brightness != null && (pattern == "torch" || pattern == "on")) {
+                                    glyphController.setLightState("on", brightness)
+                                } else if (pattern == "battery") {
+                                    glyphController.showBatteryOnGlyph()
+                                } else {
+                                    glyphController.setPattern(pattern)
+                                }
+                                if (!res.success) {
+                                    viewModel.postSystemNote(res.message)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private fun openAiStudioKeyPage() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ApiKeyManager.AI_STUDIO_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            viewModel.postSystemNote("Open ${ApiKeyManager.AI_STUDIO_URL} in your browser to create a free Gemini API key.")
         }
     }
 
