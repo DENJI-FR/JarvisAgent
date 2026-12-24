@@ -207,7 +207,8 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Triggers system navigation/global actions: BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS.
+     * Triggers system navigation/global actions: BACK, HOME, RECENTS, NOTIFICATIONS,
+     * QUICK_SETTINGS, LOCK_SCREEN, and POWER_DIALOG.
      */
     fun pressGlobal(action: String): Boolean {
         val globalAction = when (action.trim().uppercase()) {
@@ -216,6 +217,14 @@ class JarvisAccessibilityService : AccessibilityService() {
             "RECENTS" -> GLOBAL_ACTION_RECENTS
             "NOTIFICATIONS" -> GLOBAL_ACTION_NOTIFICATIONS
             "QUICK_SETTINGS" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "LOCK_SCREEN" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    GLOBAL_ACTION_LOCK_SCREEN
+                } else {
+                    return false
+                }
+            }
+            "POWER_DIALOG" -> GLOBAL_ACTION_POWER_DIALOG
             else -> return false
         }
         return performGlobalAction(globalAction)

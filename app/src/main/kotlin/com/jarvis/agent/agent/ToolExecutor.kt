@@ -300,25 +300,61 @@ class ToolExecutor(
     }
 
     private suspend fun globalAction(action: String): ToolExecutionResult {
-        val service = JarvisAccessibilityService.current
-            ?: return accessibilityDisabledError()
-
         val normalized = action.trim().uppercase()
         if (normalized !in VALID_GLOBAL_ACTIONS) {
             return errorResult(
-                "Invalid global action \"$action\". Use BACK, HOME, RECENTS, NOTIFICATIONS, or QUICK_SETTINGS."
+                "Invalid global action \"$action\". Use BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, LOCK_SCREEN, or POWER_DIALOG."
             )
         }
-        val executed = service.pressGlobal(normalized)
-        if (executed) delay(UI_SETTLE_AFTER_ACTION_MS)
+
+        val service = JarvisAccessibilityService.current
+        if (service != null) {
+            val executed = service.pressGlobal(normalized)
+            if (executed) delay(UI_SETTLE_AFTER_ACTION_MS)
+            return ToolExecutionResult(
+                success = executed,
+                output = buildJsonObject {
+                    put("success", executed)
+                    put("action", normalized)
+                    put("method", "accessibility")
+                    if (!executed) put("error", "System rejected global action $normalized.")
+                },
+                summary = if (executed) "Action: $normalized" else "Global action $normalized failed"
+            )
+        }
+
+        val shizukuFallbackCmd = when (normalized) {
+            "LOCK_SCREEN" -> "input keyevent 223"
+            "POWER_DIALOG" -> "input keyevent --longpress 26"
+            else -> null
+        } ?: return accessibilityDisabledError()
+
+        val shellOut = shizukuManager.executeShell(shizukuFallbackCmd)
+        if (shellOut.startsWith("ERROR")) {
+            return ToolExecutionResult(
+                success = false,
+                output = buildJsonObject {
+                    put("success", false)
+                    put("action", normalized)
+                    put(
+                        "error",
+                        "Accessibility Service is disabled and Shizuku is unavailable ($shellOut). Enable JarvisAgent UI Control in Accessibility Settings or start Shizuku via PC USB debugging."
+                    )
+                    put("adbStartCommand", ShizukuManager.SHIZUKU_START_COMMAND)
+                },
+                summary = "Enable Accessibility or Shizuku for $normalized"
+            )
+        }
+
         return ToolExecutionResult(
-            success = executed,
+            success = true,
             output = buildJsonObject {
-                put("success", executed)
+                put("success", true)
                 put("action", normalized)
-                if (!executed) put("error", "System rejected global action $normalized.")
+                put("method", "shizuku")
+                put("output", shellOut)
             },
-            summary = if (executed) "Action: $normalized" else "Global action $normalized failed"
+            summary = "Action: $normalized (Shizuku)"
         )
     }
 
@@ -594,7 +630,9 @@ class ToolExecutor(
             "HOME",
             "RECENTS",
             "NOTIFICATIONS",
-            "QUICK_SETTINGS"
+            "QUICK_SETTINGS",
+            "LOCK_SCREEN",
+            "POWER_DIALOG"
         )
         private val HOSTNAME_REGEX = Regex("^[a-zA-Z0-9.-]+$")
         private val BLOCKED_SHELL_PATTERNS = listOf(

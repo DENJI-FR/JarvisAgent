@@ -315,6 +315,7 @@ class GeminiAgentClient(
             appendLine("Use tools to open apps, inspect UI elements, tap, type, scroll, navigate, set alarms, toggle the flashlight, and control Private DNS, Wi-Fi, Bluetooth, or safe ADB shell commands via Shizuku.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app.")
             appendLine("For scroll_screen, 'down' reveals content below and 'up' reveals content above.")
+            appendLine("For 'lock my phone' or 'turn off my screen', call global_action with LOCK_SCREEN. For 'turn off my phone', 'power off', 'restart', or 'power menu', call global_action with POWER_DIALOG so the user can confirm from the system menu (never silently shut down).")
             appendLine("If a Shizuku tool reports Shizuku is offline (likely after a reboot), tell the user to reconnect via PC USB debugging and run the Shizuku start command, or offer to open the relevant Settings page / use AccessibilityService.")
             appendLine("Report actual tool outcomes honestly; if Accessibility Service is disabled, ask the user to enable it.")
             append("Keep final replies brief and clear for text-to-speech playback.")
@@ -415,7 +416,7 @@ class GeminiAgentClient(
                 add(
                     declareFunction(
                         name = "global_action",
-                        description = "Execute a system navigation action.",
+                        description = "Execute a system navigation or power action. Use LOCK_SCREEN to lock/turn off the display and POWER_DIALOG to open the Power Off/Restart menu.",
                         properties = buildJsonObject {
                             putJsonObject("action") {
                                 put("type", "STRING")
@@ -426,6 +427,8 @@ class GeminiAgentClient(
                                     add(JsonPrimitive("RECENTS"))
                                     add(JsonPrimitive("NOTIFICATIONS"))
                                     add(JsonPrimitive("QUICK_SETTINGS"))
+                                    add(JsonPrimitive("LOCK_SCREEN"))
+                                    add(JsonPrimitive("POWER_DIALOG"))
                                 }
                             }
                         },
