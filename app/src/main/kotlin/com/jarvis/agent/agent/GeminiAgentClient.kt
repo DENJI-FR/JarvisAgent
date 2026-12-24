@@ -1,5 +1,6 @@
 package com.jarvis.agent.agent
 
+import com.jarvis.agent.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -434,9 +435,10 @@ class GeminiAgentClient(
                 "You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English). Always reply concisely in the same language and script the user used."
         }
         return buildString {
-            appendLine("You are JarvisAgent v2.01, a fast Android voice/text assistant. Local time: $now.")
+            appendLine("You are JarvisAgent v${BuildConfig.VERSION_NAME}, a fast Android voice/text assistant. Local time: $now.")
             appendLine(languageDirective)
             appendLine("Never claim Shizuku is offline or refuse a task because of earlier chat history. Always call the appropriate live Android API tool first, and only use Shizuku when a tool specifically requires elevated shell access.")
+            appendLine("Always prefer direct open_settings_page intents over scrolling through the Settings app with Accessibility.")
             appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app) over run_shell_command.")
             appendLine("toggle_wifi, toggle_bluetooth, and set_private_dns automatically open the exact Android Settings panel when optional Shizuku isn't active; mention the opened panel clearly instead of saying Shizuku failed.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
@@ -681,17 +683,20 @@ class GeminiAgentClient(
                 add(
                     declareFunction(
                         name = "open_settings_page",
-                        description = "Open a specific Android Settings page or quick panel (no Shizuku needed).",
+                        description = "Open a specific Android Settings page or quick panel directly in 1 step (always prefer this over scrolling inside Settings). No Shizuku needed.",
                         properties = buildJsonObject {
                             putJsonObject("page") {
                                 put("type", "STRING")
-                                put("description", "Settings panel/page to open.")
+                                put("description", "Settings panel/page to open directly.")
                                 putJsonArray("enum") {
+                                    add(JsonPrimitive("developer"))
                                     add(JsonPrimitive("wifi"))
                                     add(JsonPrimitive("internet"))
                                     add(JsonPrimitive("bluetooth"))
+                                    add(JsonPrimitive("network"))
                                     add(JsonPrimitive("private_dns"))
                                     add(JsonPrimitive("accessibility"))
+                                    add(JsonPrimitive("sound"))
                                     add(JsonPrimitive("volume"))
                                     add(JsonPrimitive("display"))
                                     add(JsonPrimitive("battery"))
@@ -883,7 +888,7 @@ class GeminiAgentClient(
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         // Minimal thinking skips extra reasoning latency on direct phone actions.
         const val DEFAULT_THINKING_LEVEL = "MINIMAL"
-        const val MAX_STEPS = 6
+        const val MAX_STEPS = 12
         const val PLACEHOLDER_API_KEY = "YOUR_GEMINI_API_KEY_HERE"
 
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"

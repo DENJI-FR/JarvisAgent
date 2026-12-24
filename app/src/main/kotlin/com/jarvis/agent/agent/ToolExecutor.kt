@@ -989,39 +989,30 @@ class ToolExecutor(
 
     private fun openSettingsPage(page: String): ToolExecutionResult {
         val normalized = page.trim().lowercase()
-        val (action, label) = resolveSettingsAction(normalized)
-        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val (primaryAction, label, fallbackAction) = resolveSettingsAction(normalized)
+        val candidates = listOfNotNull(primaryAction, fallbackAction, Settings.ACTION_SETTINGS).distinct()
 
-        return try {
-            context.startActivity(intent)
-            ToolExecutionResult(
-                success = true,
-                output = buildJsonObject {
-                    put("success", true)
-                    put("page", normalized)
-                    put("label", label)
-                    put("action", action)
-                },
-                summary = "Opened $label"
-            )
-        } catch (_: Exception) {
-            val fallback = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        var lastError: Exception? = null
+        for (action in candidates) {
             try {
-                context.startActivity(fallback)
-                ToolExecutionResult(
+                val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(intent)
+                val usedLabel = if (action == primaryAction) label else "Settings"
+                return ToolExecutionResult(
                     success = true,
                     output = buildJsonObject {
                         put("success", true)
-                        put("page", "settings")
-                        put("label", "Settings")
-                        put("action", Settings.ACTION_SETTINGS)
+                        put("page", normalized)
+                        put("label", usedLabel)
+                        put("action", action)
                     },
-                    summary = "Opened Settings"
+                    summary = "Opened $usedLabel"
                 )
             } catch (e: Exception) {
-                errorResult("Couldn't open Android Settings: ${e.message}")
+                lastError = e
             }
         }
+        return errorResult("Couldn't open Android Settings: ${lastError?.message}")
     }
 
     // ---- Optional Shizuku Power-User Tools (auto-fallback to Settings panels) ----
@@ -1302,29 +1293,40 @@ class ToolExecutor(
         else -> "media"
     }
 
-    private fun resolveSettingsAction(page: String): Pair<String, String> = when (page) {
+    private fun resolveSettingsAction(page: String): Triple<String, String, String?> = when (page) {
+        "developer", "developer options", "developer_options", "dev options", "dev_options", "dev" ->
+            Triple(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, "Developer Options", null)
         "wifi", "wi-fi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Settings.Panel.ACTION_WIFI to "Wi-Fi Panel"
+            Triple(Settings.Panel.ACTION_WIFI, "Wi-Fi Panel", Settings.ACTION_WIFI_SETTINGS)
         } else {
-            Settings.ACTION_WIFI_SETTINGS to "Wi-Fi Settings"
+            Triple(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi Settings", null)
         }
         "internet", "data", "mobile_data" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Settings.Panel.ACTION_INTERNET_CONNECTIVITY to "Internet Panel"
+            Triple(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, "Internet Panel", Settings.ACTION_WIRELESS_SETTINGS)
         } else {
-            Settings.ACTION_WIFI_SETTINGS to "Wi-Fi Settings"
+            Triple(Settings.ACTION_WIFI_SETTINGS, "Wi-Fi Settings", null)
         }
-        "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth Settings"
-        "private_dns", "dns", "wireless", "network" -> Settings.ACTION_WIRELESS_SETTINGS to "Network & DNS Settings"
-        "accessibility", "a11y" -> Settings.ACTION_ACCESSIBILITY_SETTINGS to "Accessibility Settings"
-        "volume", "sound", "audio" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Settings.Panel.ACTION_VOLUME to "Volume Panel"
+        "bluetooth", "bt" ->
+            Triple(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth Settings", null)
+        "private_dns", "private dns", "dns", "wireless", "network" ->
+            Triple(Settings.ACTION_WIRELESS_SETTINGS, "Network & DNS Settings", null)
+        "accessibility", "a11y" ->
+            Triple(Settings.ACTION_ACCESSIBILITY_SETTINGS, "Accessibility Settings", null)
+        "sound", "audio", "ringtone" ->
+            Triple(Settings.ACTION_SOUND_SETTINGS, "Sound Settings", null)
+        "volume" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Triple(Settings.Panel.ACTION_VOLUME, "Volume Panel", Settings.ACTION_SOUND_SETTINGS)
         } else {
-            Settings.ACTION_SOUND_SETTINGS to "Sound Settings"
+            Triple(Settings.ACTION_SOUND_SETTINGS, "Sound Settings", null)
         }
-        "display", "brightness", "screen" -> Settings.ACTION_DISPLAY_SETTINGS to "Display Settings"
-        "battery", "power" -> Intent.ACTION_POWER_USAGE_SUMMARY to "Battery Settings"
-        "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS to "Apps Settings"
-        else -> Settings.ACTION_SETTINGS to "Settings"
+        "display", "brightness", "screen" ->
+            Triple(Settings.ACTION_DISPLAY_SETTINGS, "Display Settings", null)
+        "battery", "battery saver", "battery_saver", "power" ->
+            Triple(Settings.ACTION_BATTERY_SAVER_SETTINGS, "Battery Saver Settings", Intent.ACTION_POWER_USAGE_SUMMARY)
+        "apps", "applications" ->
+            Triple(Settings.ACTION_APPLICATION_SETTINGS, "Apps Settings", null)
+        else ->
+            Triple(Settings.ACTION_SETTINGS, "Settings", null)
     }
 
     private fun formatDuration(totalSeconds: Int): String {

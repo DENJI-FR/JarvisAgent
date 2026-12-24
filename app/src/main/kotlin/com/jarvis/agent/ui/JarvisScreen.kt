@@ -409,62 +409,111 @@ private fun DashboardHeader(
     onTtsToggle: () -> Unit,
     onClearChat: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 18.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 4.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(if (voiceLockEnabled) JarvisColors.ActiveGreen else JarvisColors.Accent)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "JARVIS",
-                style = MaterialTheme.typography.titleMedium,
-                color = JarvisColors.TextPrimary
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (voiceLockEnabled) JarvisColors.ActiveGreen else JarvisColors.Accent)
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "JARVIS",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = JarvisColors.TextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = JarvisColors.AccentMuted,
+                    border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.Accent,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onOpenSetup,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Setup & Permissions",
+                    tint = JarvisColors.TextSecondary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+
+            if (showChatControls) {
+                IconButton(
+                    onClick = onTtsToggle,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = if (ttsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = if (ttsEnabled) "Mute spoken replies" else "Speak replies aloud",
+                        tint = if (ttsEnabled) JarvisColors.Accent else JarvisColors.TextSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onClearChat,
+                    enabled = hasMessages,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Clear conversation",
+                        tint = if (hasMessages) JarvisColors.TextSecondary else JarvisColors.Border,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 10.dp, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
-                text = "v${BuildConfig.VERSION_NAME} · $modelName",
+                text = modelName,
                 style = MaterialTheme.typography.labelSmall,
                 color = JarvisColors.TextSecondary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-        }
-
-        LanguageSelectorPill(
-            selected = selectedLanguage,
-            onSelected = onLanguageSelected
-        )
-
-        IconButton(onClick = onOpenSetup) {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = "Setup & Permissions",
-                tint = JarvisColors.TextSecondary
+            Spacer(modifier = Modifier.width(8.dp))
+            LanguageSelectorPill(
+                selected = selectedLanguage,
+                onSelected = onLanguageSelected
             )
-        }
-
-        if (showChatControls) {
-            IconButton(onClick = onTtsToggle) {
-                Icon(
-                    imageVector = if (ttsEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                    contentDescription = if (ttsEnabled) "Mute spoken replies" else "Speak replies aloud",
-                    tint = if (ttsEnabled) JarvisColors.Accent else JarvisColors.TextSecondary
-                )
-            }
-            IconButton(onClick = onClearChat, enabled = hasMessages) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Clear conversation",
-                    tint = if (hasMessages) JarvisColors.TextSecondary else JarvisColors.Border
-                )
-            }
         }
     }
 }
@@ -484,7 +533,7 @@ private fun LanguageSelectorPill(
             modifier = Modifier.clickable { expanded = true }
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -493,12 +542,14 @@ private fun LanguageSelectorPill(
                     tint = JarvisColors.Accent,
                     modifier = Modifier.size(14.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = selected.shortLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = JarvisColors.TextPrimary,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

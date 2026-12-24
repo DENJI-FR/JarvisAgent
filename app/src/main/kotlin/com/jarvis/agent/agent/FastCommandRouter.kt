@@ -138,6 +138,7 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         }
 
         matchPrivateDns(lower, style)?.let { return it }
+        matchOpenSettings(lower, style)?.let { return it }
         matchGlobalAction(lower, style)?.let { return it }
 
         if (!COMPLEX_OPEN_GUARD_REGEX.containsMatchIn(lower)) {
@@ -380,6 +381,39 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         )
     }
 
+    private fun matchOpenSettings(lower: String, style: ReplyStyle): FastRouteMatch? {
+        val target = when {
+            DEVELOPER_SETTINGS_REGEX.matches(lower) -> "developer" to Triple("Developer Options", "Developer Options", "डेवलपर ऑप्शन")
+            WIFI_SETTINGS_REGEX.matches(lower) -> "wifi" to Triple("Wi-Fi Settings", "Wi-Fi settings", "वाई-फाई सेटिंग्स")
+            BLUETOOTH_SETTINGS_REGEX.matches(lower) -> "bluetooth" to Triple("Bluetooth Settings", "Bluetooth settings", "ब्लूटूथ सेटिंग्स")
+            DISPLAY_SETTINGS_REGEX.matches(lower) -> "display" to Triple("Display Settings", "Display settings", "डिस्प्ले सेटिंग्स")
+            SOUND_SETTINGS_REGEX.matches(lower) -> "sound" to Triple("Sound Settings", "Sound settings", "साउंड सेटिंग्स")
+            BATTERY_SETTINGS_REGEX.matches(lower) -> "battery" to Triple("Battery Saver Settings", "Battery saver settings", "बैटरी सेवर सेटिंग्स")
+            APPS_SETTINGS_REGEX.matches(lower) -> "apps" to Triple("Apps Settings", "Apps settings", "ऐप्स सेटिंग्स")
+            ACCESSIBILITY_SETTINGS_REGEX.matches(lower) -> "accessibility" to Triple("Accessibility Settings", "Accessibility settings", "एक्सेसिबिलिटी सेटिंग्स")
+            NETWORK_DNS_SETTINGS_REGEX.matches(lower) -> "network" to Triple("Network & Private DNS Settings", "Network & Private DNS settings", "नेटवर्क और प्राइवेट डीएनएस सेटिंग्स")
+            else -> return null
+        }
+
+        val (page, labels) = target
+        val (en, hinglish, hi) = labels
+        return FastRouteMatch(
+            toolName = "open_settings_page",
+            args = buildJsonObject { put("page", page) },
+            formatReply = { res ->
+                if (res.success) {
+                    when (style) {
+                        ReplyStyle.ENGLISH -> "Opening $en."
+                        ReplyStyle.HINGLISH -> "$hinglish khol raha hoon."
+                        ReplyStyle.HINDI -> "$hi खोल रहे हैं।"
+                    }
+                } else {
+                    res.output.errorText() ?: "Couldn't open $en."
+                }
+            }
+        )
+    }
+
     private fun matchGlobalAction(lower: String, style: ReplyStyle): FastRouteMatch? {
         val action = when {
             BACK_REGEX.matches(lower) -> "BACK" to Triple("Going back.", "Wapas ja raha hoon.", "वापस जा रहे हैं।")
@@ -556,6 +590,34 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             "^(?:set|change|enable)\\s+(?:the\\s+)?private\\s+dns(?:\\s+to)?\\s+([a-z0-9.-]+\\.[a-z]{2,})$"
         )
 
+        private val DEVELOPER_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?(?:developer\\s+options?|developer\\s+settings?|dev\\s+options?)(?:\\s+kholo|\\s+dikhao|\\s+खोलो)?$"
+        )
+        private val WIFI_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?wi[- ]?fi\\s+(?:settings?|panel)(?:\\s+kholo|\\s+खोलो)?$"
+        )
+        private val BLUETOOTH_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?bluetooth\\s+settings?(?:\\s+kholo|\\s+खोलो)?$"
+        )
+        private val DISPLAY_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?(?:display|screen|brightness)\\s+settings?(?:\\s+kholo|\\s+खोलो)?$"
+        )
+        private val SOUND_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?(?:sound|audio|ringtone)\\s+settings?(?:\\s+kholo|\\s+खोलो)?$"
+        )
+        private val BATTERY_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?battery(?:\\s+saver)?\\s+settings?(?:\\s+kholo|\\s+खोलो)?$|^(?:open|show)\\s+battery\\s+saver$"
+        )
+        private val APPS_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?(?:apps?|applications?)\\s+settings?(?:\\s+kholo|\\s+खोलो)?$"
+        )
+        private val ACCESSIBILITY_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?accessibility(?:\\s+settings?)?(?:\\s+kholo|\\s+खोलो)?$"
+        )
+        private val NETWORK_DNS_SETTINGS_REGEX = Regex(
+            "^(?:(?:open|go\\s+to|show)\\s+(?:the\\s+)?)?(?:network|wireless|private\\s+dns|dns)\\s+settings?(?:\\s+kholo|\\s+खोलो)?$"
+        )
+
         private val BACK_REGEX = Regex(
             "^(?:go\\s+back|navigate\\s+back|press\\s+back|back|wapas\\s+jao|piche\\s+jao|peeche\\s+jao|back\\s+jao|वापस\\s+जाओ|पीछे\\s+जाओ)$"
         )
@@ -586,7 +648,12 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             "recent apps", "recents", "app switcher", "private dns", "dns",
             "wifi", "wi-fi", "bluetooth", "flashlight", "torch", "light",
             "adguard", "adguard dns", "battery", "contacts", "timer", "volume",
-            "music", "song", "media", "नोटिफिकेशन", "बैटरी"
+            "music", "song", "media", "developer options", "developer option",
+            "developer settings", "dev options", "wifi settings", "wi-fi settings",
+            "bluetooth settings", "display settings", "sound settings",
+            "battery settings", "battery saver", "apps settings", "app settings",
+            "accessibility", "accessibility settings", "network settings",
+            "private dns settings", "नोटिफिकेशन", "बैटरी"
         )
     }
 }
