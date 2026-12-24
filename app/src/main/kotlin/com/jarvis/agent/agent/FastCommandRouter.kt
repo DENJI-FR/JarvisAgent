@@ -2,6 +2,8 @@ package com.jarvis.agent.agent
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -20,7 +22,9 @@ data class FastRouteResult(
 
 /**
  * Zero-latency local command matcher for common English, Hinglish, and Hindi phrases.
- * Returns null when a command is multi-step, ambiguous, or needs Gemini reasoning.
+ * Covers everyday non-Shizuku Android APIs first (battery, contacts count, volume, media,
+ * timers, flashlight, navigation, open app) plus Wi-Fi/Bluetooth/Private DNS with automatic
+ * Settings panel fallback when optional Shizuku isn't active.
  */
 class FastCommandRouter(private val toolExecutor: ToolExecutor) {
 
@@ -32,13 +36,13 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
     ): FastRouteResult? {
         val candidate = stripLeadingWakePhrase(rawInput)
             .trim()
-            .trimEnd('.', '!', ',', ';', '।')
+            .trimEnd('.', '!', ',', ';', '?', '।')
             .trim()
 
         if (candidate.isEmpty() || candidate.length > MAX_LOCAL_LENGTH) return null
         val lower = candidate.lowercase()
 
-        if (lower.contains('?') || COMPOUND_OR_REASONING_REGEX.containsMatchIn(lower)) {
+        if (COMPOUND_REGEX.containsMatchIn(lower)) {
             return null
         }
 
@@ -73,6 +77,12 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
     }
 
     private fun matchDirectCommand(lower: String, style: ReplyStyle): FastRouteMatch? {
+        matchBattery(lower, style)?.let { return it }
+        matchContactCount(lower, style)?.let { return it }
+        matchVolume(lower, style)?.let { return it }
+        matchMediaControl(lower, style)?.let { return it }
+        matchTimer(lower, style)?.let { return it }
+
         parseToggle(lower, FLASHLIGHT_TARGET)?.let { enabled ->
             return FastRouteMatch(
                 toolName = "toggle_flashlight",
@@ -97,13 +107,13 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
                 args = buildJsonObject { put("enabled", enabled) },
                 formatReply = { res ->
                     when {
+                        res.openedSettingsPanel() -> settingsPanelReply("Wi-Fi", "वाई-फाई", style)
                         res.success -> when (style) {
                             ReplyStyle.HINDI -> if (enabled) "वाई-फाई चालू हो गया।" else "वाई-फाई बंद हो गया।"
                             ReplyStyle.HINGLISH -> if (enabled) "Wi-Fi chalu kar diya." else "Wi-Fi band kar diya."
                             ReplyStyle.ENGLISH -> "Wi-Fi turned ${if (enabled) "on" else "off"}."
                         }
-                        res.isShizukuOffline() -> shizukuOfflineReply(style)
-                        else -> res.output.errorText() ?: "Couldn't toggle Wi-Fi."
+                        else -> res.output.errorText() ?: "Couldn't update Wi-Fi."
                     }
                 }
             )
@@ -115,13 +125,13 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
                 args = buildJsonObject { put("enabled", enabled) },
                 formatReply = { res ->
                     when {
+                        res.openedSettingsPanel() -> settingsPanelReply("Bluetooth", "ब्लूटूथ", style)
                         res.success -> when (style) {
                             ReplyStyle.HINDI -> if (enabled) "ब्लूटूथ चालू हो गया।" else "ब्लूटूथ बंद हो गया।"
                             ReplyStyle.HINGLISH -> if (enabled) "Bluetooth chalu kar diya." else "Bluetooth band kar diya."
                             ReplyStyle.ENGLISH -> "Bluetooth turned ${if (enabled) "on" else "off"}."
                         }
-                        res.isShizukuOffline() -> shizukuOfflineReply(style)
-                        else -> res.output.errorText() ?: "Couldn't toggle Bluetooth."
+                        else -> res.output.errorText() ?: "Couldn't update Bluetooth."
                     }
                 }
             )
@@ -129,13 +139,182 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
 
         matchPrivateDns(lower, style)?.let { return it }
         matchGlobalAction(lower, style)?.let { return it }
-        matchOpenApp(lower, style)?.let { return it }
+
+        if (!COMPLEX_OPEN_GUARD_REGEX.containsMatchIn(lower)) {
+            matchOpenApp(lower, style)?.let { return it }
+        }
 
         return null
     }
 
+    private fun matchBattery(lower: String, style: ReplyStyle): FastRouteMatch? {
+        if (!BATTERY_REGEX.matches(lower)) return null
+        return FastRouteMatch(
+            toolName = "get_battery_status",
+            args = buildJsonObject {},
+            formatReply = { res ->
+                if (!res.success) {
+                    res.output.errorText() ?: "Couldn't read battery status."
+                } else {
+                    val pct = res.output["percentage"]?.jsonPrimitive?.intOrNull ?: 0
+                    val charging = res.output["isCharging"]?.jsonPrimitive?.booleanOrNull == true
+                    val temp = res.output["temperatureCelsius"]?.jsonPrimitive?.content
+                    when (style) {
+                        ReplyStyle.HINDI -> {
+                            val state = if (charging) "चार्ज हो रही है" else "चार्ज नहीं हो रही है"
+                            val tempPart = temp?.let { ", तापमान ${it}°C" }.orEmpty()
+                            "बैटरी $pct% है ($state$tempPart)।"
+                        }
+                        ReplyStyle.HINGLISH -> {
+                            val state = if (charging) "charging pe hai" else "charging pe nahi hai"
+                            val tempPart = temp?.let { ", temp ${it}°C" }.orEmpty()
+                            "Battery $pct% hai ($state$tempPart)."
+                        }
+                        ReplyStyle.ENGLISH -> {
+                            val state = if (charging) "charging" else "not charging"
+                            val tempPart = temp?.let { ", ${it}°C" }.orEmpty()
+                            "Battery is at $pct% ($state$tempPart)."
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private fun matchContactCount(lower: String, style: ReplyStyle): FastRouteMatch? {
+        if (!CONTACT_COUNT_REGEX.matches(lower)) return null
+        return FastRouteMatch(
+            toolName = "count_contacts",
+            args = buildJsonObject {},
+            formatReply = { res ->
+                if (!res.success) {
+                    res.output.errorText() ?: "Grant Contacts permission in Setup to count contacts."
+                } else {
+                    val count = res.output["contactCount"]?.jsonPrimitive?.intOrNull ?: 0
+                    when (style) {
+                        ReplyStyle.HINDI -> "आपके फोन में $count कॉन्टैक्ट्स सेव हैं।"
+                        ReplyStyle.HINGLISH -> "Aapke phone mein $count contacts saved hain."
+                        ReplyStyle.ENGLISH -> "You have $count contacts saved on your phone."
+                    }
+                }
+            }
+        )
+    }
+
+    private fun matchVolume(lower: String, style: ReplyStyle): FastRouteMatch? {
+        VOLUME_SET_REGEX.matchEntire(lower)?.let { match ->
+            val stream = normalizeStream(match.groupValues[1])
+            val pct = match.groupValues[2].toIntOrNull()?.coerceIn(0, 100) ?: return null
+            return volumeMatch(stream, pct, style)
+        }
+
+        if (VOLUME_MUTE_REGEX.matches(lower)) {
+            return volumeMatch("media", 0, style)
+        }
+        if (VOLUME_MAX_REGEX.matches(lower)) {
+            return volumeMatch("media", 100, style)
+        }
+        if (VOLUME_UP_REGEX.matches(lower)) {
+            val target = (toolExecutor.getVolumePercent("media") + VOLUME_STEP_PERCENT).coerceAtMost(100)
+            return volumeMatch("media", target, style)
+        }
+        if (VOLUME_DOWN_REGEX.matches(lower)) {
+            val target = (toolExecutor.getVolumePercent("media") - VOLUME_STEP_PERCENT).coerceAtLeast(0)
+            return volumeMatch("media", target, style)
+        }
+        return null
+    }
+
+    private fun volumeMatch(stream: String, pct: Int, style: ReplyStyle): FastRouteMatch {
+        return FastRouteMatch(
+            toolName = "set_volume",
+            args = buildJsonObject {
+                put("stream", stream)
+                put("level_percent", pct)
+            },
+            formatReply = { res ->
+                if (!res.success) {
+                    res.output.errorText() ?: "Couldn't change volume."
+                } else {
+                    val actual = res.output["levelPercent"]?.jsonPrimitive?.intOrNull ?: pct
+                    when (style) {
+                        ReplyStyle.HINDI -> if (actual == 0) "वॉल्यूम म्यूट कर दिया।" else "वॉल्यूम $actual% कर दिया।"
+                        ReplyStyle.HINGLISH -> if (actual == 0) "Volume mute kar diya." else "Volume $actual% kar diya."
+                        ReplyStyle.ENGLISH -> if (actual == 0) "Volume muted." else "${stream.replaceFirstChar { it.uppercase() }} volume set to $actual%."
+                    }
+                }
+            }
+        )
+    }
+
+    private fun matchMediaControl(lower: String, style: ReplyStyle): FastRouteMatch? {
+        val action = when {
+            MEDIA_PAUSE_REGEX.matches(lower) -> "pause" to Triple("Paused media.", "Gaana pause kar diya.", "मीडिया पॉज़ कर दिया।")
+            MEDIA_RESUME_REGEX.matches(lower) -> "play" to Triple("Resuming media.", "Gaana chala diya.", "मीडिया चालू कर दिया।")
+            MEDIA_NEXT_REGEX.matches(lower) -> "next" to Triple("Skipping to next track.", "Agla gaana laga diya.", "अगला गाना चला रहे हैं।")
+            MEDIA_PREV_REGEX.matches(lower) -> "previous" to Triple("Going to previous track.", "Pichla gaana laga diya.", "पिछला गाना चला रहे हैं।")
+            else -> return null
+        }
+        val (en, hinglish, hi) = action.second
+        return FastRouteMatch(
+            toolName = "control_media",
+            args = buildJsonObject { put("action", action.first) },
+            formatReply = { res ->
+                if (res.success) {
+                    when (style) {
+                        ReplyStyle.ENGLISH -> en
+                        ReplyStyle.HINGLISH -> hinglish
+                        ReplyStyle.HINDI -> hi
+                    }
+                } else {
+                    res.output.errorText() ?: "Couldn't control media playback."
+                }
+            }
+        )
+    }
+
+    private fun matchTimer(lower: String, style: ReplyStyle): FastRouteMatch? {
+        val match = TIMER_EN_REGEX.matchEntire(lower)
+            ?: TIMER_HI_REGEX.matchEntire(lower)
+            ?: return null
+        val amount = match.groupValues[1].toIntOrNull() ?: return null
+        val unit = match.groupValues[2].lowercase()
+        val seconds = when {
+            unit.startsWith("h") || unit.contains("घं") -> amount * 3600
+            unit.startsWith("m") || unit.contains("मिन") -> amount * 60
+            else -> amount
+        }
+        if (seconds !in 1..86_400) return null
+
+        val unitLabel = when {
+            unit.startsWith("h") || unit.contains("घं") -> if (amount == 1) "hour" else "hours"
+            unit.startsWith("m") || unit.contains("मिन") -> if (amount == 1) "minute" else "minutes"
+            else -> if (amount == 1) "second" else "seconds"
+        }
+        val label = "$amount $unitLabel timer"
+
+        return FastRouteMatch(
+            toolName = "set_timer",
+            args = buildJsonObject {
+                put("seconds", seconds)
+                put("label", label)
+            },
+            formatReply = { res ->
+                if (!res.success) {
+                    res.output.errorText() ?: "Couldn't set the timer."
+                } else {
+                    val formatted = res.output["formatted"]?.jsonPrimitive?.content ?: label
+                    when (style) {
+                        ReplyStyle.HINDI -> "$formatted का टाइमर सेट हो गया।"
+                        ReplyStyle.HINGLISH -> "$formatted ka timer laga diya."
+                        ReplyStyle.ENGLISH -> "Timer set for $formatted."
+                    }
+                }
+            }
+        )
+    }
+
     private fun parseToggle(lower: String, targetPattern: String): Boolean? {
-        // English forms
         Regex("^(?:turn|switch)\\s+(on|off)\\s+(?:the\\s+)?(?:$targetPattern)$")
             .matchEntire(lower)?.let { return it.groupValues[1] == "on" }
         Regex("^(?:turn|switch)\\s+(?:the\\s+)?(?:$targetPattern)\\s+(on|off)$")
@@ -145,7 +324,6 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         Regex("^(?:the\\s+)?(?:$targetPattern)\\s+(on|off)$")
             .matchEntire(lower)?.let { return it.groupValues[1] == "on" }
 
-        // Hinglish & Hindi forms
         Regex("^(?:$targetPattern)\\s+(chalu|on|jalao|jalo|start|चालू|जलाओ)(?:\\s+karo|\\s+kar\\s+do|\\s+करो|\\s+कर\\s+दो)?$")
             .matchEntire(lower)?.let { return true }
         Regex("^(?:$targetPattern)\\s+(band|off|bujhao|stop|बंद|बुझाओ)(?:\\s+karo|\\s+kar\\s+do|\\s+करो|\\s+कर\\s+दो)?$")
@@ -190,12 +368,12 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             },
             formatReply = { res ->
                 when {
+                    res.openedSettingsPanel() -> settingsPanelReply("Network & Private DNS", "नेटवर्क और प्राइवेट डीएनएस", style)
                     res.success -> when (style) {
                         ReplyStyle.HINDI -> "प्राइवेट डीएनएस $label पर सेट हो गया।"
                         ReplyStyle.HINGLISH -> "Private DNS $label set kar diya."
                         ReplyStyle.ENGLISH -> "Private DNS set to $label."
                     }
-                    res.isShizukuOffline() -> shizukuOfflineReply(style)
                     else -> res.output.errorText() ?: "Couldn't update Private DNS."
                 }
             }
@@ -226,7 +404,7 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
                         ReplyStyle.HINDI -> hi
                     }
                 } else {
-                    res.output.errorText() ?: "Couldn't run ${action.first}. Enable Accessibility Service first."
+                    res.output.errorText() ?: "Couldn't run ${action.first}. Enable Accessibility Service in Setup."
                 }
             }
         )
@@ -260,18 +438,25 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         )
     }
 
-    private fun shizukuOfflineReply(style: ReplyStyle): String = when (style) {
-        ReplyStyle.HINDI -> "Shizuku चालू नहीं है (रीबूट के बाद बंद हो जाता है)। PC से USB ADB कमांड चलाएं।"
-        ReplyStyle.HINGLISH -> "Shizuku chal nahi raha hai (reboot ke baad band ho jata hai). Shizuku pill tap karke ADB command copy karo."
-        ReplyStyle.ENGLISH -> "Shizuku isn't running (it stops after a phone reboot). Tap the Shizuku pill to copy the PC USB ADB command, then authorize JarvisAgent."
+    private fun settingsPanelReply(labelEn: String, labelHi: String, style: ReplyStyle): String = when (style) {
+        ReplyStyle.HINDI -> "$labelHi सेटिंग्स खोल दी हैं ताकि आप इसे सीधे बदल सकें (साइलेंट टॉगल के लिए Shizuku वैकल्पिक है)।"
+        ReplyStyle.HINGLISH -> "$labelEn settings khol diya hai — yahan se seedha toggle kar lo (Shizuku sirf silent toggle ke liye optional hai)."
+        ReplyStyle.ENGLISH -> "Opened $labelEn settings so you can toggle it directly (Shizuku is optional for silent toggles)."
+    }
+
+    private fun normalizeStream(raw: String): String = when (raw.lowercase()) {
+        "ring", "ringer", "ringtone" -> "ring"
+        "alarm" -> "alarm"
+        "notification", "notifications" -> "notification"
+        else -> "media"
     }
 
     private fun stripLeadingWakePhrase(input: String): String {
         return WAKE_PREFIX_REGEX.replaceFirst(input.trim(), "")
     }
 
-    private fun ToolExecutionResult.isShizukuOffline(): Boolean {
-        return output["shizukuStatus"]?.jsonPrimitive?.content == "offline"
+    private fun ToolExecutionResult.openedSettingsPanel(): Boolean {
+        return output["method"]?.jsonPrimitive?.content == "settings_panel"
     }
 
     private fun JsonObject.errorText(): String? {
@@ -289,7 +474,8 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
     private enum class ReplyStyle { ENGLISH, HINGLISH, HINDI }
 
     companion object {
-        private const val MAX_LOCAL_LENGTH = 80
+        private const val MAX_LOCAL_LENGTH = 90
+        private const val VOLUME_STEP_PERCENT = 15
         private const val ADGUARD_DNS_HOST = "dns.adguard-dns.com"
 
         private const val FLASHLIGHT_TARGET = "flashlight|torch|flash\\s*light|light|टॉर्च|फ्लैशलाइट"
@@ -302,11 +488,59 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         )
 
         private val HINGLISH_MARKER_REGEX = Regex(
-            "\\b(karo|kar\\s+do|chalu|band|jalao|jalo|bujhao|kholo|jao|ghar|wapas|piche|peeche|dikhao|lagao)\\b"
+            "\\b(karo|kar\\s+do|chalu|band|jalao|jalo|bujhao|kholo|jao|ghar|wapas|piche|peeche|dikhao|lagao|kitni|kitna|kitne|hai|hain|badhao|kam|awaz|gaana|roko|agla|pichla|mere|aapke)\\b"
         )
 
-        private val COMPOUND_OR_REASONING_REGEX = Regex(
-            "\\b(and|then|after|also|while|because|before|aur|phir|fir|search|play|send|type|write|message|email|call|scroll|click|tap|read|what|how|why|when|where|set\\s+alarm|alarm|timer)\\b"
+        private val COMPOUND_REGEX = Regex(
+            "\\b(and|then|after|also|while|because|before|aur|phir|fir)\\b"
+        )
+
+        private val COMPLEX_OPEN_GUARD_REGEX = Regex(
+            "\\b(search|send|type|write|message|email|call|scroll|click|tap|read|what|how|why|when|where|alarm|timer|play)\\b"
+        )
+
+        private val BATTERY_REGEX = Regex(
+            "^(?:(?:check|show|get|what(?:'s|\\s+is)(?:\\s+my)?|how\\s+much(?:\\s+is)?(?:\\s+my)?)\\s+)?battery(?:\\s+(?:percentage|level|status|left|charge))?(?:\\s+(?:kitni|kitna)\\s+hai)?$|^(?:(?:charge|charging)\\s+kitna\\s+hai)$|^(?:बैटरी(?:\\s+कितनी\\s+है|\\s+लेवल|\\s+स्टेटस)?)$"
+        )
+
+        private val CONTACT_COUNT_REGEX = Regex(
+            "^(?:(?:count|total)(?:\\s+my)?\\s+contacts|contacts\\s+count|how\\s+many\\s+contacts(?:\\s+(?:do\\s+i\\s+have|are\\s+(?:there|on\\s+my\\s+phone|saved)))?|(?:mere\\s+phone\\s+(?:mein|me|par)\\s+)?kitne\\s+contacts?(?:\\s+hai|\\s+hain|\\s+saved\\s+hain)?|कितने\\s+कॉन्टैक्ट(?:्स)?(?:\\s+हैं)?|कॉन्टैक्ट(?:्स)?\\s+गिनो)$"
+        )
+
+        private val VOLUME_SET_REGEX = Regex(
+            "^(?:set\\s+)?(?:(media|music|ring|ringer|ringtone|alarm|notification)\\s+)?volume\\s+(?:to\\s+)?(\\d{1,3})\\s*(?:%|percent)?(?:\\s+karo|\\s+kar\\s+do)?$"
+        )
+        private val VOLUME_UP_REGEX = Regex(
+            "^(?:volume\\s+up|increase\\s+(?:the\\s+)?volume|raise\\s+(?:the\\s+)?volume|turn\\s+up\\s+(?:the\\s+)?volume|louder|(?:volume|awaz)\\s+badhao(?:\\s+karo)?|(?:आवाज|वॉल्यूम)\\s+बढ़ाओ)$"
+        )
+        private val VOLUME_DOWN_REGEX = Regex(
+            "^(?:volume\\s+down|decrease\\s+(?:the\\s+)?volume|lower\\s+(?:the\\s+)?volume|turn\\s+down\\s+(?:the\\s+)?volume|quieter|(?:volume|awaz)\\s+kam(?:\\s+karo)?|(?:आवाज|वॉल्यूम)\\s+कम\\s+करो)$"
+        )
+        private val VOLUME_MUTE_REGEX = Regex(
+            "^(?:mute(?:\\s+(?:the\\s+)?(?:volume|media|phone|audio))?|silence(?:\\s+(?:the\\s+)?media)?|(?:volume|awaz)\\s+band(?:\\s+karo)?|mute\\s+karo|म्यूट\\s+करो|आवाज\\s+बंद\\s+करो)$"
+        )
+        private val VOLUME_MAX_REGEX = Regex(
+            "^(?:max(?:imum)?\\s+volume|full\\s+volume|volume\\s+(?:max|full)(?:\\s+karo)?)$"
+        )
+
+        private val MEDIA_PAUSE_REGEX = Regex(
+            "^(?:pause(?:\\s+(?:the\\s+)?(?:music|song|video|media))?|stop\\s+(?:the\\s+)?(?:music|song)|(?:gaana|song|music)\\s+(?:pause|roko|band)(?:\\s+karo)?|गाना\\s+(?:पॉज़|रोको)(?:\\s+करो)?)$"
+        )
+        private val MEDIA_RESUME_REGEX = Regex(
+            "^(?:resume(?:\\s+(?:the\\s+)?(?:music|song|video|media))?|play\\s+(?:the\\s+)?(?:music|song)|(?:gaana|music)\\s+(?:chalu|resume)(?:\\s+karo)?|गाना\\s+चलाओ)$"
+        )
+        private val MEDIA_NEXT_REGEX = Regex(
+            "^(?:next(?:\\s+(?:song|track|music|video))?|skip(?:\\s+(?:this\\s+)?(?:song|track))?|agla\\s+gaana(?:\\s+lagao)?|अगला\\s+गाना)$"
+        )
+        private val MEDIA_PREV_REGEX = Regex(
+            "^(?:prev(?:ious)?(?:\\s+(?:song|track|music|video))?|pichla\\s+gaana(?:\\s+lagao)?|पिछला\\s+गाना)$"
+        )
+
+        private val TIMER_EN_REGEX = Regex(
+            "^(?:set\\s+(?:a\\s+)?)?timer(?:\\s+for)?\\s+(\\d{1,4})\\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)$"
+        )
+        private val TIMER_HI_REGEX = Regex(
+            "^(?:set\\s+(?:a\\s+)?)?(\\d{1,4})\\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|सेकंड|मिनट|घंटे|घंटा)\\s*(?:ka\\s+|का\\s+)?timer(?:\\s+lagao|\\s+set\\s+karo|\\s+लगाओ)?$"
         )
 
         private val DNS_OFF_REGEX = Regex(
@@ -348,24 +582,11 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
         private val OPEN_APP_HI_REGEX = Regex("^(.+?)\\s+(?:kholo|open\\s+karo|chalu\\s+karo|खोलो|चालू\\s+करो)$")
 
         private val RESERVED_OPEN_TARGETS = setOf(
-            "notifications",
-            "notification",
-            "quick settings",
-            "power menu",
-            "recent apps",
-            "recents",
-            "app switcher",
-            "private dns",
-            "dns",
-            "wifi",
-            "wi-fi",
-            "bluetooth",
-            "flashlight",
-            "torch",
-            "light",
-            "adguard",
-            "adguard dns",
-            "नोटिफिकेशन"
+            "notifications", "notification", "quick settings", "power menu",
+            "recent apps", "recents", "app switcher", "private dns", "dns",
+            "wifi", "wi-fi", "bluetooth", "flashlight", "torch", "light",
+            "adguard", "adguard dns", "battery", "contacts", "timer", "volume",
+            "music", "song", "media", "नोटिफिकेशन", "बैटरी"
         )
     }
 }

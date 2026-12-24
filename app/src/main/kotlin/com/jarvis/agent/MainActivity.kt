@@ -3,6 +3,7 @@ package com.jarvis.agent
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -18,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +35,8 @@ import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.service.WakeWordService
 import com.jarvis.agent.ui.JarvisRootShell
 import com.jarvis.agent.ui.JarvisViewModel
+import com.jarvis.agent.ui.OnboardingScreen
+import com.jarvis.agent.ui.OnboardingStatus
 import com.jarvis.agent.ui.theme.JarvisTheme
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -44,14 +48,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingMicAction: PendingMicAction = PendingMicAction.NONE
+    private var permissionsRevision = mutableIntStateOf(0)
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        permissionsRevision.intValue++
         val action = pendingMicAction
         pendingMicAction = PendingMicAction.NONE
         if (!granted) {
-            viewModel.postSystemNote("Microphone permission denied. Voice features require RECORD_AUDIO access.")
+            if (action != PendingMicAction.ONBOARDING_ONLY) {
+                viewModel.postSystemNote("Microphone permission denied. Voice features require RECORD_AUDIO access.")
+            }
             return@registerForActivityResult
         }
         when (action) {
@@ -59,14 +67,27 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             PendingMicAction.PUSH_TO_TALK -> startPushToTalkWithOptionalVoiceLock()
             PendingMicAction.ENROLL_VOICE -> enrollVoiceSample()
             PendingMicAction.TEST_VOICE -> testVoiceSample()
-            PendingMicAction.NONE -> Unit
+            PendingMicAction.ONBOARDING_ONLY, PendingMicAction.NONE -> Unit
         }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
+        permissionsRevision.intValue++
         WakeWordService.start(this)
+    }
+
+    private val onboardingPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        permissionsRevision.intValue++
+    }
+
+    private val onboardingMultiPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        permissionsRevision.intValue++
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,7 +109,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val shizukuRunning by shizukuManager.isShizukuRunning.collectAsStateWithLifecycle()
                 val shizukuAuthorized by shizukuManager.hasPermission.collectAsStateWithLifecycle()
                 val shizukuBound by shizukuManager.isServiceBound.collectAsStateWithLifecycle()
+                val permTick by permissionsRevision
 
+                var showOnboarding by remember {
+                    mutableStateOf(!viewModel.isOnboardingCompleted())
+                }
                 var enabledInSettings by remember {
                     mutableStateOf(JarvisAccessibilityService.isEnabledInSettings(this@MainActivity))
                 }
@@ -102,6 +127,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         if (event == Lifecycle.Event.ON_RESUME) {
                             enabledInSettings = JarvisAccessibilityService.isEnabledInSettings(this@MainActivity)
                             shizukuInstalled = isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME)
+                            permissionsRevision.intValue++
                             shizukuManager.refreshStatus()
                         }
                     }
@@ -109,36 +135,86 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                JarvisRootShell(
-                    state = state,
-                    voiceLockState = voiceLockState,
-                    serviceConnected = serviceInstance != null,
-                    serviceEnabledInSettings = enabledInSettings,
-                    shizukuRunning = shizukuRunning,
-                    shizukuAuthorized = shizukuAuthorized,
-                    shizukuBound = shizukuBound,
-                    shizukuInstalled = shizukuInstalled,
-                    onOpenAccessibilitySettings = ::openAccessibilitySettings,
-                    onRequestShizukuPermission = shizukuManager::requestPermission,
-                    onBindShizukuService = shizukuManager::bindShellService,
-                    onOpenShizukuApp = ::openShizukuApp,
-                    onWakeWordToggle = ::handleWakeWordToggle,
-                    onLanguageSelected = viewModel::setLanguage,
-                    onInputChange = viewModel::onInputChange,
-                    onSendClick = { submitAndSpeak() },
-                    onQuickPrompt = { prompt -> submitAndSpeak(prompt) },
-                    onMicToggle = ::handleMicToggle,
-                    onTtsToggle = ::handleTtsToggle,
-                    onClearChat = {
-                        stopSpeaking()
-                        viewModel.clearConversation()
-                    },
-                    onVoiceLockToggle = viewModel::setVoiceLockEnabled,
-                    onEnrollSample = ::handleEnrollSampleClick,
-                    onTestVoice = ::handleTestVoiceClick,
-                    onThresholdChange = viewModel::setVoiceLockThreshold,
-                    onResetVoiceprint = viewModel::resetVoiceprint
-                )
+                if (showOnboarding) {
+                    val onboardingStatus = remember(
+                        permTick,
+                        serviceInstance,
+                        enabledInSettings,
+                        shizukuRunning,
+                        shizukuAuthorized,
+                        shizukuBound,
+                        shizukuInstalled
+                    ) {
+                        OnboardingStatus(
+                            hasMicPermission = hasMicPermission(),
+                            hasContactsPermission = hasContactsPermission(),
+                            hasNotificationsPermission = hasNotificationsPermission(),
+                            accessibilityConnected = serviceInstance != null,
+                            accessibilityEnabledInSettings = enabledInSettings,
+                            shizukuRunning = shizukuRunning,
+                            shizukuAuthorized = shizukuAuthorized,
+                            shizukuBound = shizukuBound,
+                            shizukuInstalled = shizukuInstalled
+                        )
+                    }
+
+                    OnboardingScreen(
+                        status = onboardingStatus,
+                        onRequestMic = {
+                            pendingMicAction = PendingMicAction.ONBOARDING_ONLY
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onRequestContacts = {
+                            onboardingPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        },
+                        onRequestNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                onboardingPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onRequestAllCore = ::requestAllCorePermissions,
+                        onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                        onOpenAppInfoSettings = ::openAppInfoSettings,
+                        onRequestShizukuPermission = shizukuManager::requestPermission,
+                        onOpenShizukuApp = ::openShizukuApp,
+                        onFinish = {
+                            viewModel.markOnboardingCompleted()
+                            showOnboarding = false
+                        }
+                    )
+                } else {
+                    JarvisRootShell(
+                        state = state,
+                        voiceLockState = voiceLockState,
+                        serviceConnected = serviceInstance != null,
+                        serviceEnabledInSettings = enabledInSettings,
+                        shizukuRunning = shizukuRunning,
+                        shizukuAuthorized = shizukuAuthorized,
+                        shizukuBound = shizukuBound,
+                        shizukuInstalled = shizukuInstalled,
+                        onOpenSetup = { showOnboarding = true },
+                        onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                        onRequestShizukuPermission = shizukuManager::requestPermission,
+                        onBindShizukuService = shizukuManager::bindShellService,
+                        onOpenShizukuApp = ::openShizukuApp,
+                        onWakeWordToggle = ::handleWakeWordToggle,
+                        onLanguageSelected = viewModel::setLanguage,
+                        onInputChange = viewModel::onInputChange,
+                        onSendClick = { submitAndSpeak() },
+                        onQuickPrompt = { prompt -> submitAndSpeak(prompt) },
+                        onMicToggle = ::handleMicToggle,
+                        onTtsToggle = ::handleTtsToggle,
+                        onClearChat = {
+                            stopSpeaking()
+                            viewModel.clearConversation()
+                        },
+                        onVoiceLockToggle = viewModel::setVoiceLockEnabled,
+                        onEnrollSample = ::handleEnrollSampleClick,
+                        onTestVoice = ::handleTestVoiceClick,
+                        onThresholdChange = viewModel::setVoiceLockThreshold,
+                        onResetVoiceprint = viewModel::resetVoiceprint
+                    )
+                }
             }
         }
     }
@@ -259,6 +335,42 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasContactsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasNotificationsPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestAllCorePermissions() {
+        val missing = buildList {
+            if (!hasMicPermission()) add(Manifest.permission.RECORD_AUDIO)
+            if (!hasContactsPermission()) add(Manifest.permission.READ_CONTACTS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationsPermission()) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missing.isNotEmpty()) {
+            onboardingMultiPermissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun openAppInfoSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     private fun isPackageInstalled(packageName: String): Boolean {
@@ -424,6 +536,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private enum class PendingMicAction {
         NONE,
+        ONBOARDING_ONLY,
         WAKE_WORD_START,
         PUSH_TO_TALK,
         ENROLL_VOICE,

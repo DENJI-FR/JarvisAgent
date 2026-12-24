@@ -434,13 +434,14 @@ class GeminiAgentClient(
                 "You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English). Always reply concisely in the same language and script the user used."
         }
         return buildString {
-            appendLine("You are JarvisAgent, a fast Android voice/text assistant. Local time: $now.")
+            appendLine("You are JarvisAgent v2.01, a fast Android voice/text assistant. Local time: $now.")
             appendLine(languageDirective)
-            appendLine("Use tools for app launch, screen reading/clicking/typing/scrolling, alarms, torch, Private DNS, Wi-Fi, Bluetooth, and safe Shizuku shell commands.")
+            appendLine("Never claim Shizuku is offline or refuse a task because of earlier chat history. Always call the appropriate live Android API tool first, and only use Shizuku when a tool specifically requires elevated shell access.")
+            appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app) over run_shell_command.")
+            appendLine("toggle_wifi, toggle_bluetooth, and set_private_dns automatically open the exact Android Settings panel when optional Shizuku isn't active; mention the opened panel clearly instead of saying Shizuku failed.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
             appendLine("Use global_action LOCK_SCREEN for 'lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
-            appendLine("Always check live device state by calling a tool first; never assume Shizuku is offline based on earlier messages in the conversation history.")
-            appendLine("If a tool reports Shizuku is offline, mention restarting via PC USB ADB or offer a Settings fallback. Be honest if Accessibility is disabled.")
+            appendLine("Be honest if a standard permission (like Contacts) or Accessibility is not enabled yet and point the user to the Setup button.")
             append("Keep final replies very brief and natural for speech.")
         }
     }
@@ -459,7 +460,7 @@ class GeminiAgentClient(
                         properties = buildJsonObject {
                             putJsonObject("app_name") {
                                 put("type", "STRING")
-                                put("description", "App name such as Settings, Camera, or YouTube.")
+                                put("description", "App name such as Settings, Camera, Spotify, or YouTube.")
                             }
                         },
                         required = listOf("app_name")
@@ -467,10 +468,247 @@ class GeminiAgentClient(
                 )
                 add(
                     buildJsonObject {
+                        put("name", "count_contacts")
+                        put(
+                            "description",
+                            "Count saved contacts with phone numbers directly via ContactsContract (READ_CONTACTS, no Shizuku needed)."
+                        )
+                    }
+                )
+                add(
+                    declareFunction(
+                        name = "search_contacts",
+                        description = "Search saved contacts by name or partial number directly via ContactsContract (no Shizuku needed).",
+                        properties = buildJsonObject {
+                            putJsonObject("name") {
+                                put("type", "STRING")
+                                put("description", "Contact name or partial number to search.")
+                            }
+                        },
+                        required = listOf("name")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "dial_number",
+                        description = "Open the phone dialer pre-filled with a contact's number or raw phone number using Intent.ACTION_DIAL (no Shizuku needed).",
+                        properties = buildJsonObject {
+                            putJsonObject("name_or_number") {
+                                put("type", "STRING")
+                                put("description", "Contact name to look up or direct phone number.")
+                            }
+                        },
+                        required = listOf("name_or_number")
+                    )
+                )
+                add(
+                    buildJsonObject {
+                        put("name", "get_battery_status")
+                        put(
+                            "description",
+                            "Read live battery percentage, charging status, plug source, temperature, and health using BatteryManager (no Shizuku needed)."
+                        )
+                    }
+                )
+                add(
+                    buildJsonObject {
+                        put("name", "get_device_info")
+                        put(
+                            "description",
+                            "Read device manufacturer, model, Android version, security patch, RAM, and free storage (no Shizuku needed)."
+                        )
+                    }
+                )
+                add(
+                    declareFunction(
+                        name = "set_volume",
+                        description = "Set Android volume percentage (0-100) via AudioManager (no Shizuku needed).",
+                        properties = buildJsonObject {
+                            putJsonObject("stream") {
+                                put("type", "STRING")
+                                put("description", "Audio stream to adjust.")
+                                putJsonArray("enum") {
+                                    add(JsonPrimitive("media"))
+                                    add(JsonPrimitive("ring"))
+                                    add(JsonPrimitive("alarm"))
+                                    add(JsonPrimitive("notification"))
+                                }
+                            }
+                            putJsonObject("level_percent") {
+                                put("type", "INTEGER")
+                                put("description", "Volume level from 0 (mute) to 100 (max).")
+                            }
+                        },
+                        required = listOf("stream", "level_percent")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "control_media",
+                        description = "Control active media playback via AudioManager media key events (no Shizuku needed).",
+                        properties = buildJsonObject {
+                            putJsonObject("action") {
+                                put("type", "STRING")
+                                put("description", "Playback control action.")
+                                putJsonArray("enum") {
+                                    add(JsonPrimitive("play"))
+                                    add(JsonPrimitive("pause"))
+                                    add(JsonPrimitive("play_pause"))
+                                    add(JsonPrimitive("next"))
+                                    add(JsonPrimitive("previous"))
+                                    add(JsonPrimitive("stop"))
+                                }
+                            }
+                        },
+                        required = listOf("action")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "set_timer",
+                        description = "Start a countdown timer using AlarmClock.ACTION_SET_TIMER (no Shizuku needed).",
+                        properties = buildJsonObject {
+                            putJsonObject("seconds") {
+                                put("type", "INTEGER")
+                                put("description", "Duration in seconds (1-86400).")
+                            }
+                            putJsonObject("label") {
+                                put("type", "STRING")
+                                put("description", "Short label for the timer.")
+                            }
+                        },
+                        required = listOf("seconds", "label")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "set_alarm",
+                        description = "Create an alarm using AlarmClock.ACTION_SET_ALARM.",
+                        properties = buildJsonObject {
+                            putJsonObject("hour") {
+                                put("type", "INTEGER")
+                                put("description", "Hour (0-23).")
+                            }
+                            putJsonObject("minute") {
+                                put("type", "INTEGER")
+                                put("description", "Minute (0-59).")
+                            }
+                            putJsonObject("label") {
+                                put("type", "STRING")
+                                put("description", "Alarm label text.")
+                            }
+                        },
+                        required = listOf("hour", "minute", "label")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "toggle_flashlight",
+                        description = "Turn the camera torch flashlight on or off.",
+                        properties = buildJsonObject {
+                            putJsonObject("enabled") {
+                                put("type", "BOOLEAN")
+                                put("description", "True for ON, false for OFF.")
+                            }
+                        },
+                        required = listOf("enabled")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "search_web",
+                        description = "Open a Google search in the default browser.",
+                        properties = buildJsonObject {
+                            putJsonObject("query") {
+                                put("type", "STRING")
+                                put("description", "Web search query.")
+                            }
+                        },
+                        required = listOf("query")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "open_youtube_search",
+                        description = "Open YouTube search results for a query (in the YouTube app if installed, else browser).",
+                        properties = buildJsonObject {
+                            putJsonObject("query") {
+                                put("type", "STRING")
+                                put("description", "Video or music search query.")
+                            }
+                        },
+                        required = listOf("query")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "compose_whatsapp",
+                        description = "Open a WhatsApp chat pre-filled with a message via wa.me intent (resolves contact names if READ_CONTACTS is granted).",
+                        properties = buildJsonObject {
+                            putJsonObject("phone_or_name") {
+                                put("type", "STRING")
+                                put("description", "Contact name or phone number.")
+                            }
+                            putJsonObject("message") {
+                                put("type", "STRING")
+                                put("description", "Pre-filled message text.")
+                            }
+                        },
+                        required = listOf("phone_or_name", "message")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "send_email_draft",
+                        description = "Open the default email app with a pre-filled draft via Intent.ACTION_SENDTO.",
+                        properties = buildJsonObject {
+                            putJsonObject("to") {
+                                put("type", "STRING")
+                                put("description", "Recipient email address (or empty string if unspecified).")
+                            }
+                            putJsonObject("subject") {
+                                put("type", "STRING")
+                                put("description", "Email subject.")
+                            }
+                            putJsonObject("body") {
+                                put("type", "STRING")
+                                put("description", "Email body text.")
+                            }
+                        },
+                        required = listOf("to", "subject", "body")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "open_settings_page",
+                        description = "Open a specific Android Settings page or quick panel (no Shizuku needed).",
+                        properties = buildJsonObject {
+                            putJsonObject("page") {
+                                put("type", "STRING")
+                                put("description", "Settings panel/page to open.")
+                                putJsonArray("enum") {
+                                    add(JsonPrimitive("wifi"))
+                                    add(JsonPrimitive("internet"))
+                                    add(JsonPrimitive("bluetooth"))
+                                    add(JsonPrimitive("private_dns"))
+                                    add(JsonPrimitive("accessibility"))
+                                    add(JsonPrimitive("volume"))
+                                    add(JsonPrimitive("display"))
+                                    add(JsonPrimitive("battery"))
+                                    add(JsonPrimitive("apps"))
+                                    add(JsonPrimitive("settings"))
+                                }
+                            }
+                        },
+                        required = listOf("page")
+                    )
+                )
+                add(
+                    buildJsonObject {
                         put("name", "get_screen_elements")
                         put(
                             "description",
-                            "Read compact visible/interactive UI nodes on the active screen (text, contentDescription, className, clickable, editable, boundsCenterX, boundsCenterY)."
+                            "Read compact visible/interactive UI nodes on the active screen via Accessibility."
                         )
                     }
                 )
@@ -560,42 +798,8 @@ class GeminiAgentClient(
                 )
                 add(
                     declareFunction(
-                        name = "set_alarm",
-                        description = "Create an alarm using AlarmClock.ACTION_SET_ALARM.",
-                        properties = buildJsonObject {
-                            putJsonObject("hour") {
-                                put("type", "INTEGER")
-                                put("description", "Hour (0-23).")
-                            }
-                            putJsonObject("minute") {
-                                put("type", "INTEGER")
-                                put("description", "Minute (0-59).")
-                            }
-                            putJsonObject("label") {
-                                put("type", "STRING")
-                                put("description", "Alarm label text.")
-                            }
-                        },
-                        required = listOf("hour", "minute", "label")
-                    )
-                )
-                add(
-                    declareFunction(
-                        name = "toggle_flashlight",
-                        description = "Turn the camera torch flashlight on or off.",
-                        properties = buildJsonObject {
-                            putJsonObject("enabled") {
-                                put("type", "BOOLEAN")
-                                put("description", "True for ON, false for OFF.")
-                            }
-                        },
-                        required = listOf("enabled")
-                    )
-                )
-                add(
-                    declareFunction(
                         name = "set_private_dns",
-                        description = "Configure Android Private DNS via Shizuku (settings put global private_dns_mode / private_dns_specifier).",
+                        description = "Configure Android Private DNS silently via optional Shizuku, or automatically open Network & DNS Settings when Shizuku isn't active.",
                         properties = buildJsonObject {
                             putJsonObject("mode") {
                                 put("type", "STRING")
@@ -617,7 +821,7 @@ class GeminiAgentClient(
                 add(
                     declareFunction(
                         name = "toggle_wifi",
-                        description = "Enable or disable Wi-Fi via Shizuku (svc wifi enable/disable).",
+                        description = "Toggle Wi-Fi silently via optional Shizuku, or automatically open Android's Wi-Fi panel when Shizuku isn't active.",
                         properties = buildJsonObject {
                             putJsonObject("enabled") {
                                 put("type", "BOOLEAN")
@@ -630,7 +834,7 @@ class GeminiAgentClient(
                 add(
                     declareFunction(
                         name = "toggle_bluetooth",
-                        description = "Enable or disable Bluetooth via Shizuku (svc bluetooth enable/disable).",
+                        description = "Toggle Bluetooth silently via optional Shizuku, or automatically open Bluetooth Settings when Shizuku isn't active.",
                         properties = buildJsonObject {
                             putJsonObject("enabled") {
                                 put("type", "BOOLEAN")
@@ -643,11 +847,11 @@ class GeminiAgentClient(
                 add(
                     declareFunction(
                         name = "run_shell_command",
-                        description = "Execute a non-destructive ADB shell command via Shizuku (UID 2000). Destructive commands like rm -rf, format, or pm uninstall are blocked.",
+                        description = "Optional power-user tool: execute a non-destructive ADB shell command via Shizuku (UID 2000). Only use when no native Android API tool can handle the request.",
                         properties = buildJsonObject {
                             putJsonObject("command") {
                                 put("type", "STRING")
-                                put("description", "Shell command to execute (e.g. 'dumpsys battery').")
+                                put("description", "Shell command to execute.")
                             }
                         },
                         required = listOf("command")

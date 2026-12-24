@@ -20,6 +20,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<JarvisUiState> = session.uiState
     val voiceLockState: StateFlow<VoiceLockState> = voiceVerifier.state
 
+    fun isOnboardingCompleted(): Boolean = session.isOnboardingCompleted()
+
+    fun markOnboardingCompleted() = session.markOnboardingCompleted()
+
     fun setLanguage(language: AppLanguage) = session.setLanguage(language)
 
     fun onInputChange(newText: String) = session.onInputChange(newText)

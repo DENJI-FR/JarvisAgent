@@ -85,6 +85,12 @@ class JarvisSession private constructor(context: Context) {
         }
     }
 
+    fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+
+    fun markOnboardingCompleted() {
+        prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, true).apply()
+    }
+
     fun setLanguage(language: AppLanguage) {
         prefs.edit().putString(KEY_LANGUAGE, language.id).apply()
         _uiState.update { it.copy(selectedLanguage = language) }
@@ -243,6 +249,7 @@ class JarvisSession private constructor(context: Context) {
     companion object {
         private const val PREFS_NAME = "jarvis_session_prefs"
         private const val KEY_LANGUAGE = "selected_language"
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         @Volatile
         private var instance: JarvisSession? = null

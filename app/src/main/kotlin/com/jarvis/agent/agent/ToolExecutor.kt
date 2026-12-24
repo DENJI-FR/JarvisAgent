@@ -1,12 +1,26 @@
 package com.jarvis.agent.agent
 
+import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.os.SystemClock
 import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.provider.Settings
+import android.view.KeyEvent
+import androidx.core.content.ContextCompat
+import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.service.JarvisAccessibilityService
 import com.jarvis.agent.service.ScreenElement
 import com.jarvis.agent.service.ShizukuManager
@@ -21,6 +35,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.Locale
+import kotlin.math.roundToInt
 
 data class ToolExecutionResult(
     val success: Boolean,
@@ -38,16 +55,14 @@ class ToolExecutor(
     suspend fun execute(name: String, args: JsonObject): ToolExecutionResult {
         return when (name) {
             "open_app" -> {
-                val appName = args.stringArg("app_name")
-                    ?: return missingArg("app_name")
+                val appName = args.stringArg("app_name") ?: return missingArg("app_name")
                 openApp(appName)
             }
 
             "get_screen_elements" -> getScreenElements()
 
             "click_element" -> {
-                val text = args.stringArg("text")
-                    ?: return missingArg("text")
+                val text = args.stringArg("text") ?: return missingArg("text")
                 clickElement(text)
             }
 
@@ -58,21 +73,51 @@ class ToolExecutor(
             }
 
             "type_text" -> {
-                val text = args.stringArg("text")
-                    ?: return missingArg("text")
+                val text = args.stringArg("text") ?: return missingArg("text")
                 typeText(text)
             }
 
             "scroll_screen" -> {
-                val direction = args.stringArg("direction")
-                    ?: return missingArg("direction")
+                val direction = args.stringArg("direction") ?: return missingArg("direction")
                 scrollScreen(direction)
             }
 
             "global_action" -> {
-                val action = args.stringArg("action")
-                    ?: return missingArg("action")
+                val action = args.stringArg("action") ?: return missingArg("action")
                 globalAction(action)
+            }
+
+            "count_contacts" -> countContacts()
+
+            "search_contacts" -> {
+                val query = args.stringArg("name") ?: return missingArg("name")
+                searchContacts(query)
+            }
+
+            "dial_number" -> {
+                val target = args.stringArg("name_or_number") ?: return missingArg("name_or_number")
+                dialNumber(target)
+            }
+
+            "get_battery_status" -> getBatteryStatus()
+
+            "get_device_info" -> getDeviceInfo()
+
+            "set_volume" -> {
+                val stream = args.stringArg("stream") ?: "media"
+                val levelPercent = args.intArg("level_percent") ?: return missingArg("level_percent")
+                setVolume(stream, levelPercent)
+            }
+
+            "control_media" -> {
+                val action = args.stringArg("action") ?: return missingArg("action")
+                controlMedia(action)
+            }
+
+            "set_timer" -> {
+                val seconds = args.intArg("seconds") ?: return missingArg("seconds")
+                val label = args.stringArg("label").orEmpty().ifBlank { "Jarvis Timer" }
+                setTimer(seconds, label)
             }
 
             "set_alarm" -> {
@@ -83,38 +128,70 @@ class ToolExecutor(
             }
 
             "toggle_flashlight" -> {
-                val enabled = args.booleanArg("enabled")
-                    ?: return missingArg("enabled")
+                val enabled = args.booleanArg("enabled") ?: return missingArg("enabled")
                 toggleFlashlight(enabled)
             }
 
+            "search_web" -> {
+                val query = args.stringArg("query") ?: return missingArg("query")
+                searchWeb(query)
+            }
+
+            "open_youtube_search" -> {
+                val query = args.stringArg("query") ?: return missingArg("query")
+                openYouTubeSearch(query)
+            }
+
+            "compose_whatsapp" -> {
+                val target = args.stringArg("phone_or_name") ?: return missingArg("phone_or_name")
+                val message = args.stringArg("message").orEmpty()
+                composeWhatsApp(target, message)
+            }
+
+            "send_email_draft" -> {
+                val to = args.stringArg("to").orEmpty()
+                val subject = args.stringArg("subject").orEmpty()
+                val body = args.stringArg("body").orEmpty()
+                sendEmailDraft(to, subject, body)
+            }
+
+            "open_settings_page" -> {
+                val page = args.stringArg("page") ?: return missingArg("page")
+                openSettingsPage(page)
+            }
+
             "set_private_dns" -> {
-                val mode = args.stringArg("mode")
-                    ?: return missingArg("mode")
+                val mode = args.stringArg("mode") ?: return missingArg("mode")
                 val hostname = args.stringArg("hostname")
                 setPrivateDns(mode, hostname)
             }
 
             "toggle_wifi" -> {
-                val enabled = args.booleanArg("enabled")
-                    ?: return missingArg("enabled")
+                val enabled = args.booleanArg("enabled") ?: return missingArg("enabled")
                 toggleWifi(enabled)
             }
 
             "toggle_bluetooth" -> {
-                val enabled = args.booleanArg("enabled")
-                    ?: return missingArg("enabled")
+                val enabled = args.booleanArg("enabled") ?: return missingArg("enabled")
                 toggleBluetooth(enabled)
             }
 
             "run_shell_command" -> {
-                val command = args.stringArg("command")
-                    ?: return missingArg("command")
+                val command = args.stringArg("command") ?: return missingArg("command")
                 runShellCommand(command)
             }
 
             else -> errorResult("Unknown tool: $name")
         }
+    }
+
+    /** Returns the current stream volume percentage (0..100) for relative local adjustments. */
+    fun getVolumePercent(stream: String): Int {
+        val streamType = resolveAudioStream(stream) ?: AudioManager.STREAM_MUSIC
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val max = audioManager.getStreamMaxVolume(streamType).coerceAtLeast(1)
+        val current = audioManager.getStreamVolume(streamType)
+        return ((current * 100f) / max).roundToInt().coerceIn(0, 100)
     }
 
     private suspend fun openApp(appName: String): ToolExecutionResult {
@@ -152,16 +229,9 @@ class ToolExecutor(
             AppCandidate(label = label, packageName = pkg, score = score)
         }
 
-        val best = candidates
-            .filter { it.score > 0 }
-            .maxByOrNull { it.score }
-
+        val best = candidates.filter { it.score > 0 }.maxByOrNull { it.score }
         if (best == null) {
-            val sampleApps = candidates
-                .map { it.label }
-                .distinct()
-                .sorted()
-                .take(20)
+            val sampleApps = candidates.map { it.label }.distinct().sorted().take(20)
             return ToolExecutionResult(
                 success = false,
                 output = buildJsonObject {
@@ -198,19 +268,16 @@ class ToolExecutor(
     }
 
     private fun getScreenElements(): ToolExecutionResult {
-        val service = JarvisAccessibilityService.current
-            ?: return accessibilityDisabledError()
-
+        val service = JarvisAccessibilityService.current ?: return accessibilityDisabledError()
         val elements: List<ScreenElement> = service.getScreenElements()
         val (width, height) = service.getScreenSize()
         val elementsJson = json.encodeToJsonElement(elements)
-        val pkg = service.lastPackageName
 
         return ToolExecutionResult(
             success = true,
             output = buildJsonObject {
                 put("success", true)
-                put("packageName", pkg)
+                put("packageName", service.lastPackageName)
                 put("screenWidth", width)
                 put("screenHeight", height)
                 put("elementCount", elements.size)
@@ -221,9 +288,7 @@ class ToolExecutor(
     }
 
     private suspend fun clickElement(text: String): ToolExecutionResult {
-        val service = JarvisAccessibilityService.current
-            ?: return accessibilityDisabledError()
-
+        val service = JarvisAccessibilityService.current ?: return accessibilityDisabledError()
         val prevEvent = service.lastEventTimeMs
         val clicked = service.clickNodeByText(text)
         if (clicked) waitForUiSettle(service, prevEvent)
@@ -232,18 +297,14 @@ class ToolExecutor(
             output = buildJsonObject {
                 put("success", clicked)
                 put("query", text)
-                if (!clicked) {
-                    put("error", "No matching clickable element found for \"$text\".")
-                }
+                if (!clicked) put("error", "No matching clickable element found for \"$text\".")
             },
             summary = if (clicked) "Clicked \"$text\"" else "Could not find \"$text\""
         )
     }
 
     private suspend fun tapCoordinates(x: Int, y: Int): ToolExecutionResult {
-        val service = JarvisAccessibilityService.current
-            ?: return accessibilityDisabledError()
-
+        val service = JarvisAccessibilityService.current ?: return accessibilityDisabledError()
         val prevEvent = service.lastEventTimeMs
         val tapped = service.tapCoordinates(x.toFloat(), y.toFloat())
         if (tapped) waitForUiSettle(service, prevEvent)
@@ -260,9 +321,7 @@ class ToolExecutor(
     }
 
     private suspend fun typeText(text: String): ToolExecutionResult {
-        val service = JarvisAccessibilityService.current
-            ?: return accessibilityDisabledError()
-
+        val service = JarvisAccessibilityService.current ?: return accessibilityDisabledError()
         val typed = service.typeTextIntoFocusedField(text)
         if (typed) delay(UI_SETTLE_SHORT_MS)
         return ToolExecutionResult(
@@ -270,21 +329,14 @@ class ToolExecutor(
             output = buildJsonObject {
                 put("success", typed)
                 put("text", text)
-                if (!typed) {
-                    put(
-                        "error",
-                        "No focused editable text field found. Click an input field first."
-                    )
-                }
+                if (!typed) put("error", "No focused editable text field found. Click an input field first.")
             },
             summary = if (typed) "Typed \"${text.take(32)}\"" else "No focused field for typing"
         )
     }
 
     private suspend fun scrollScreen(direction: String): ToolExecutionResult {
-        val service = JarvisAccessibilityService.current
-            ?: return accessibilityDisabledError()
-
+        val service = JarvisAccessibilityService.current ?: return accessibilityDisabledError()
         val normalized = direction.trim().lowercase()
         if (normalized !in VALID_DIRECTIONS) {
             return errorResult("Invalid scroll direction \"$direction\". Use up, down, left, or right.")
@@ -343,11 +395,10 @@ class ToolExecutor(
                     put("action", normalized)
                     put(
                         "error",
-                        "Accessibility Service is disabled and Shizuku is unavailable ($shellOut). Enable JarvisAgent UI Control in Accessibility Settings or start Shizuku via PC USB debugging."
+                        "Enable JarvisAgent UI Control in Accessibility Settings to run $normalized (Shizuku optional fallback is not active)."
                     )
-                    put("adbStartCommand", ShizukuManager.SHIZUKU_START_COMMAND)
                 },
-                summary = "Enable Accessibility or Shizuku for $normalized"
+                summary = "Enable Accessibility for $normalized"
             )
         }
 
@@ -363,12 +414,359 @@ class ToolExecutor(
         )
     }
 
+    // ---- Contacts & Calling (standard Android APIs, no Shizuku needed) ----
+
+    private fun countContacts(): ToolExecutionResult {
+        if (!hasContactsPermission()) return contactsPermissionError()
+
+        return try {
+            val uniqueContactIds = mutableSetOf<Long>()
+            val uniqueNumbers = mutableSetOf<String>()
+            var phoneEntries = 0
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    phoneEntries++
+                    if (idCol >= 0) uniqueContactIds.add(cursor.getLong(idCol))
+                    if (numCol >= 0) {
+                        val norm = normalizeDigits(cursor.getString(numCol).orEmpty())
+                        if (norm.isNotEmpty()) uniqueNumbers.add(norm)
+                    }
+                }
+            } ?: return errorResult("Unable to access the contacts provider.")
+
+            val totalContacts = uniqueContactIds.size
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("contactCount", totalContacts)
+                    put("uniquePhoneNumbers", uniqueNumbers.size)
+                    put("phoneEntries", phoneEntries)
+                    put("source", "ContactsContract")
+                },
+                summary = "$totalContacts contacts with phone numbers"
+            )
+        } catch (e: SecurityException) {
+            contactsPermissionError()
+        } catch (e: Exception) {
+            errorResult("Failed to count contacts: ${e.message}")
+        }
+    }
+
+    private fun searchContacts(query: String): ToolExecutionResult {
+        if (!hasContactsPermission()) return contactsPermissionError()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return errorResult("Contact search query cannot be empty.")
+
+        return try {
+            val matches = queryContactsInternal(trimmed, limit = MAX_CONTACT_RESULTS)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("query", trimmed)
+                    put("count", matches.size)
+                    putJsonArray("matches") {
+                        matches.forEach { contact ->
+                            add(buildJsonObject {
+                                put("name", contact.name)
+                                put("number", contact.number)
+                                put("type", contact.typeLabel)
+                            })
+                        }
+                    }
+                },
+                summary = "Found ${matches.size} contact(s) for \"$trimmed\""
+            )
+        } catch (e: SecurityException) {
+            contactsPermissionError()
+        } catch (e: Exception) {
+            errorResult("Failed to search contacts: ${e.message}")
+        }
+    }
+
+    private fun dialNumber(nameOrNumber: String): ToolExecutionResult {
+        val raw = nameOrNumber.trim()
+        if (raw.isEmpty()) return errorResult("Provide a contact name or phone number to dial.")
+
+        var displayLabel = raw
+        val numberToDial: String
+
+        if (looksLikePhoneNumber(raw)) {
+            numberToDial = raw.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        } else {
+            if (!hasContactsPermission()) {
+                return errorResult(
+                    "Contacts permission isn't granted yet, so I can't look up \"$raw\". Tap Setup in the top bar to grant READ_CONTACTS or share the phone number."
+                )
+            }
+            val matches = try {
+                queryContactsInternal(raw, limit = 10)
+            } catch (e: SecurityException) {
+                return contactsPermissionError()
+            }
+            val resolved = pickBestContact(raw, matches)
+            if (resolved == null) {
+                return if (matches.isEmpty()) {
+                    errorResult("No contact found matching \"$raw\".")
+                } else {
+                    ToolExecutionResult(
+                        success = false,
+                        output = buildJsonObject {
+                            put("success", false)
+                            put("error", "Multiple contacts matched \"$raw\". Ask the user which one to dial.")
+                            putJsonArray("matches") {
+                                matches.take(5).forEach { c ->
+                                    add(buildJsonObject {
+                                        put("name", c.name)
+                                        put("number", c.number)
+                                        put("type", c.typeLabel)
+                                    })
+                                }
+                            }
+                        },
+                        summary = "Multiple matches for \"$raw\""
+                    )
+                }
+            }
+            displayLabel = resolved.name
+            numberToDial = resolved.number.filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        }
+
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(numberToDial)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("name", displayLabel)
+                    put("number", numberToDial)
+                },
+                summary = "Dialer opened for $displayLabel"
+            )
+        } catch (e: Exception) {
+            errorResult("Couldn't open dialer: ${e.message}")
+        }
+    }
+
+    // ---- Device Status (standard Android APIs) ----
+
+    private fun getBatteryStatus(): ToolExecutionResult {
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val levelRaw = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scaleRaw = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val pct = if (levelRaw >= 0 && scaleRaw > 0) {
+            ((levelRaw * 100f) / scaleRaw).roundToInt().coerceIn(0, 100)
+        } else {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+        }
+
+        val statusCode = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val statusLabel = when (statusCode) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> "charging"
+            BatteryManager.BATTERY_STATUS_FULL -> "full"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "not_charging"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "discharging"
+            else -> "unknown"
+        }
+
+        val pluggedCode = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val pluggedLabel = when (pluggedCode) {
+            BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+            BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+            0 -> "unplugged"
+            else -> "other"
+        }
+
+        val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        val tempC = if (tempTenths > 0) tempTenths / 10.0 else null
+
+        val healthCode = intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1) ?: -1
+        val healthLabel = when (healthCode) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "good"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "overheat"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "dead"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "over_voltage"
+            BatteryManager.BATTERY_HEALTH_COLD -> "cold"
+            else -> "unknown"
+        }
+
+        val isCharging = statusCode == BatteryManager.BATTERY_STATUS_CHARGING ||
+            statusCode == BatteryManager.BATTERY_STATUS_FULL
+
+        val summary = buildString {
+            append("$pct%")
+            if (isCharging) append(" ($statusLabel via $pluggedLabel)") else append(" (discharging)")
+            if (tempC != null) append(", ${"%.1f".format(Locale.US, tempC)}°C")
+        }
+
+        return ToolExecutionResult(
+            success = true,
+            output = buildJsonObject {
+                put("success", true)
+                put("percentage", pct)
+                put("isCharging", isCharging)
+                put("status", statusLabel)
+                put("plugged", pluggedLabel)
+                if (tempC != null) put("temperatureCelsius", tempC)
+                put("health", healthLabel)
+            },
+            summary = summary
+        )
+    }
+
+    private fun getDeviceInfo(): ToolExecutionResult {
+        val statFs = StatFs(Environment.getDataDirectory().path)
+        val availStorageGb = statFs.availableBytes / BYTES_PER_GB
+        val totalStorageGb = statFs.totalBytes / BYTES_PER_GB
+
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memInfo)
+        val availRamGb = memInfo.availMem / BYTES_PER_GB
+        val totalRamGb = memInfo.totalMem / BYTES_PER_GB
+
+        val model = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        val freeStorageStr = "%.1f".format(Locale.US, availStorageGb)
+        val totalStorageStr = "%.1f".format(Locale.US, totalStorageGb)
+
+        return ToolExecutionResult(
+            success = true,
+            output = buildJsonObject {
+                put("success", true)
+                put("device", model)
+                put("manufacturer", Build.MANUFACTURER)
+                put("model", Build.MODEL)
+                put("androidVersion", Build.VERSION.RELEASE)
+                put("sdkInt", Build.VERSION.SDK_INT)
+                put("securityPatch", Build.VERSION.SECURITY_PATCH)
+                put("availableStorageGb", freeStorageStr)
+                put("totalStorageGb", totalStorageStr)
+                put("availableRamGb", "%.1f".format(Locale.US, availRamGb))
+                put("totalRamGb", "%.1f".format(Locale.US, totalRamGb))
+                put("jarvisVersion", BuildConfig.VERSION_NAME)
+            },
+            summary = "$model · Android ${Build.VERSION.RELEASE} · ${freeStorageStr} GB free"
+        )
+    }
+
+    // ---- Media, Volume & Timers (standard Android APIs) ----
+
+    private fun setVolume(stream: String, levelPercent: Int): ToolExecutionResult {
+        val streamType = resolveAudioStream(stream)
+            ?: return errorResult("Unknown volume stream \"$stream\". Use media, ring, alarm, or notification.")
+        val clampedPct = levelPercent.coerceIn(0, 100)
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val max = audioManager.getStreamMaxVolume(streamType).coerceAtLeast(1)
+        val targetIndex = ((max * clampedPct) / 100f).roundToInt().coerceIn(0, max)
+        val streamLabel = streamDisplayName(streamType)
+
+        return try {
+            audioManager.setStreamVolume(streamType, targetIndex, AudioManager.FLAG_SHOW_UI)
+            val actualPct = ((targetIndex * 100f) / max).roundToInt()
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("stream", streamLabel)
+                    put("levelPercent", actualPct)
+                    put("step", targetIndex)
+                    put("maxSteps", max)
+                },
+                summary = "${streamLabel.replaceFirstChar { it.uppercase() }} volume -> $actualPct%"
+            )
+        } catch (e: SecurityException) {
+            errorResult("System blocked changing $streamLabel volume (check Do Not Disturb settings).")
+        } catch (e: Exception) {
+            errorResult("Failed to set $streamLabel volume: ${e.message}")
+        }
+    }
+
+    private fun controlMedia(action: String): ToolExecutionResult {
+        val normalized = action.trim().lowercase()
+        val keyCode = when (normalized) {
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "play_pause", "toggle", "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return errorResult(
+                "Invalid media action \"$action\". Use play, pause, play_pause, next, previous, or stop."
+            )
+        }
+
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val now = SystemClock.uptimeMillis()
+        return try {
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("action", normalized)
+                },
+                summary = "Media: $normalized"
+            )
+        } catch (e: Exception) {
+            errorResult("Couldn't dispatch media key \"$normalized\": ${e.message}")
+        }
+    }
+
+    private fun setTimer(seconds: Int, label: String): ToolExecutionResult {
+        if (seconds !in 1..86_400) {
+            return errorResult("Timer length must be between 1 and 86400 seconds (24 hours).")
+        }
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) == null) {
+            return errorResult("No clock app available on this device to handle SET_TIMER.")
+        }
+        val formatted = formatDuration(seconds)
+        return try {
+            context.startActivity(intent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("seconds", seconds)
+                    put("formatted", formatted)
+                    put("label", label)
+                },
+                summary = "Timer set for $formatted ($label)"
+            )
+        } catch (e: Exception) {
+            errorResult("Failed to set timer: ${e.message}")
+        }
+    }
+
     private fun setAlarm(hour: Int, minute: Int, label: String): ToolExecutionResult {
         if (hour !in 0..23 || minute !in 0..59) {
             return errorResult("Invalid alarm time ($hour:$minute). Hour must be 0..23 and minute 0..59.")
         }
-
-        val formattedTime = "%02d:%02d".format(hour, minute)
+        val formattedTime = "%02d:%02d".format(Locale.US, hour, minute)
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute)
@@ -376,11 +774,9 @@ class ToolExecutor(
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
         if (intent.resolveActivity(context.packageManager) == null) {
             return errorResult("No clock app available on this device to handle SET_ALARM.")
         }
-
         return try {
             context.startActivity(intent)
             ToolExecutionResult(
@@ -402,20 +798,15 @@ class ToolExecutor(
         return try {
             val backFlashCamera = cameraManager.cameraIdList.firstOrNull { id ->
                 val chars = cameraManager.getCameraCharacteristics(id)
-                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                val isBack = chars.get(CameraCharacteristics.LENS_FACING) ==
-                    CameraCharacteristics.LENS_FACING_BACK
-                hasFlash && isBack
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             }
             val anyFlashCamera = backFlashCamera ?: cameraManager.cameraIdList.firstOrNull { id ->
-                cameraManager.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             }
-
             if (anyFlashCamera == null) {
                 return errorResult("No camera flash hardware available on this device.")
             }
-
             cameraManager.setTorchMode(anyFlashCamera, enabled)
             ToolExecutionResult(
                 success = true,
@@ -430,12 +821,216 @@ class ToolExecutor(
         }
     }
 
+    // ---- Quick Intents & Productivity ----
+
+    private fun searchWeb(query: String): ToolExecutionResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return errorResult("Search query cannot be empty.")
+        val url = "https://www.google.com/search?q=${Uri.encode(trimmed)}"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("query", trimmed)
+                    put("url", url)
+                },
+                summary = "Searched web: ${trimmed.take(32)}"
+            )
+        } catch (e: Exception) {
+            errorResult("No browser available to open web search: ${e.message}")
+        }
+    }
+
+    private fun openYouTubeSearch(query: String): ToolExecutionResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return errorResult("YouTube search query cannot be empty.")
+        val url = "https://www.youtube.com/results?search_query=${Uri.encode(trimmed)}"
+        val pm = context.packageManager
+
+        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage(YOUTUBE_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val finalIntent = if (appIntent.resolveActivity(pm) != null) {
+            appIntent
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return try {
+            context.startActivity(finalIntent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("query", trimmed)
+                    put("openedInApp", finalIntent.`package` == YOUTUBE_PACKAGE)
+                },
+                summary = "YouTube search: ${trimmed.take(32)}"
+            )
+        } catch (e: Exception) {
+            errorResult("Couldn't open YouTube search: ${e.message}")
+        }
+    }
+
+    private fun composeWhatsApp(phoneOrName: String, message: String): ToolExecutionResult {
+        val raw = phoneOrName.trim()
+        if (raw.isEmpty()) return errorResult("Provide a contact name or phone number for WhatsApp.")
+
+        var displayLabel = raw
+        val rawNumber: String
+        if (looksLikePhoneNumber(raw)) {
+            rawNumber = raw
+        } else {
+            if (!hasContactsPermission()) {
+                return errorResult(
+                    "Contacts permission isn't granted yet, so I can't look up \"$raw\". Tap Setup in the top bar or provide the phone number."
+                )
+            }
+            val matches = try {
+                queryContactsInternal(raw, limit = 10)
+            } catch (e: SecurityException) {
+                return contactsPermissionError()
+            }
+            val resolved = pickBestContact(raw, matches)
+            if (resolved == null) {
+                return if (matches.isEmpty()) {
+                    errorResult("No contact found matching \"$raw\" for WhatsApp.")
+                } else {
+                    ToolExecutionResult(
+                        success = false,
+                        output = buildJsonObject {
+                            put("success", false)
+                            put("error", "Multiple contacts matched \"$raw\". Ask the user which one to message.")
+                            putJsonArray("matches") {
+                                matches.take(5).forEach { c ->
+                                    add(buildJsonObject {
+                                        put("name", c.name)
+                                        put("number", c.number)
+                                    })
+                                }
+                            }
+                        },
+                        summary = "Multiple WhatsApp matches for \"$raw\""
+                    )
+                }
+            }
+            displayLabel = resolved.name
+            rawNumber = resolved.number
+        }
+
+        val waDigits = formatWhatsAppNumber(rawNumber)
+        if (waDigits.isEmpty()) return errorResult("Invalid phone number \"$rawNumber\" for WhatsApp.")
+
+        val url = if (message.isBlank()) {
+            "https://wa.me/$waDigits"
+        } else {
+            "https://wa.me/$waDigits?text=${Uri.encode(message)}"
+        }
+
+        val pm = context.packageManager
+        val intent = listOf(WHATSAPP_PACKAGE, WHATSAPP_BUSINESS_PACKAGE)
+            .map { pkg ->
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            .firstOrNull { it.resolveActivity(pm) != null }
+            ?: Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+        return try {
+            context.startActivity(intent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("recipient", displayLabel)
+                    put("number", waDigits)
+                    put("message", message)
+                },
+                summary = "WhatsApp draft for $displayLabel"
+            )
+        } catch (e: Exception) {
+            errorResult("Couldn't open WhatsApp: ${e.message}")
+        }
+    }
+
+    private fun sendEmailDraft(to: String, subject: String, body: String): ToolExecutionResult {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            if (to.isNotBlank()) putExtra(Intent.EXTRA_EMAIL, arrayOf(to.trim()))
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+            if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("to", to.trim())
+                    put("subject", subject)
+                },
+                summary = if (to.isNotBlank()) "Email draft to ${to.trim()}" else "Email draft opened"
+            )
+        } catch (e: Exception) {
+            errorResult("No email app available to compose a draft: ${e.message}")
+        }
+    }
+
+    private fun openSettingsPage(page: String): ToolExecutionResult {
+        val normalized = page.trim().lowercase()
+        val (action, label) = resolveSettingsAction(normalized)
+        val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+
+        return try {
+            context.startActivity(intent)
+            ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("page", normalized)
+                    put("label", label)
+                    put("action", action)
+                },
+                summary = "Opened $label"
+            )
+        } catch (_: Exception) {
+            val fallback = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            try {
+                context.startActivity(fallback)
+                ToolExecutionResult(
+                    success = true,
+                    output = buildJsonObject {
+                        put("success", true)
+                        put("page", "settings")
+                        put("label", "Settings")
+                        put("action", Settings.ACTION_SETTINGS)
+                    },
+                    summary = "Opened Settings"
+                )
+            } catch (e: Exception) {
+                errorResult("Couldn't open Android Settings: ${e.message}")
+            }
+        }
+    }
+
+    // ---- Optional Shizuku Power-User Tools (auto-fallback to Settings panels) ----
+
     private suspend fun setPrivateDns(mode: String, hostname: String?): ToolExecutionResult {
         val normalizedMode = mode.trim().lowercase()
         if (normalizedMode !in VALID_DNS_MODES) {
             return errorResult("Invalid private DNS mode \"$mode\". Use off, opportunistic, or hostname.")
         }
-
         val cleanHost = hostname?.trim().orEmpty()
         if (normalizedMode == "hostname") {
             if (cleanHost.isEmpty()) {
@@ -446,18 +1041,24 @@ class ToolExecutor(
             }
         }
 
-        val fallback = "Offer to open Settings > Network & internet > Private DNS using AccessibilityService, or ask the user to restart Shizuku via PC USB debugging."
-
         if (normalizedMode == "hostname") {
             val hostOut = shizukuManager.executeShell("settings put global private_dns_specifier $cleanHost")
             if (hostOut.startsWith("ERROR")) {
-                return shizukuErrorResult(hostOut, fallback)
+                return settingsFallbackIfShizukuUnavailable(
+                    rawError = hostOut,
+                    page = "private_dns",
+                    taskDescription = "Private DNS ($cleanHost)"
+                )
             }
         }
 
         val modeOut = shizukuManager.executeShell("settings put global private_dns_mode $normalizedMode")
         if (modeOut.startsWith("ERROR")) {
-            return shizukuErrorResult(modeOut, fallback)
+            return settingsFallbackIfShizukuUnavailable(
+                rawError = modeOut,
+                page = "private_dns",
+                taskDescription = "Private DNS ($normalizedMode)"
+            )
         }
 
         val label = if (normalizedMode == "hostname") "hostname ($cleanHost)" else normalizedMode
@@ -465,6 +1066,7 @@ class ToolExecutor(
             success = true,
             output = buildJsonObject {
                 put("success", true)
+                put("method", "shizuku")
                 put("mode", normalizedMode)
                 if (normalizedMode == "hostname") put("hostname", cleanHost)
                 put("output", modeOut)
@@ -477,15 +1079,17 @@ class ToolExecutor(
         val verb = if (enabled) "enable" else "disable"
         val out = shizukuManager.executeShell("svc wifi $verb")
         if (out.startsWith("ERROR")) {
-            return shizukuErrorResult(
+            return settingsFallbackIfShizukuUnavailable(
                 rawError = out,
-                fallbackHint = "Tell the user Shizuku is unavailable, or offer to toggle Wi-Fi via Quick Settings / Settings using AccessibilityService."
+                page = "wifi",
+                taskDescription = "Wi-Fi ${if (enabled) "ON" else "OFF"}"
             )
         }
         return ToolExecutionResult(
             success = true,
             output = buildJsonObject {
                 put("success", true)
+                put("method", "shizuku")
                 put("enabled", enabled)
                 put("output", out)
             },
@@ -497,15 +1101,17 @@ class ToolExecutor(
         val verb = if (enabled) "enable" else "disable"
         val out = shizukuManager.executeShell("svc bluetooth $verb")
         if (out.startsWith("ERROR")) {
-            return shizukuErrorResult(
+            return settingsFallbackIfShizukuUnavailable(
                 rawError = out,
-                fallbackHint = "Tell the user Shizuku is unavailable, or offer to toggle Bluetooth via Quick Settings / Settings using AccessibilityService."
+                page = "bluetooth",
+                taskDescription = "Bluetooth ${if (enabled) "ON" else "OFF"}"
             )
         }
         return ToolExecutionResult(
             success = true,
             output = buildJsonObject {
                 put("success", true)
+                put("method", "shizuku")
                 put("enabled", enabled)
                 put("output", out)
             },
@@ -515,9 +1121,7 @@ class ToolExecutor(
 
     private suspend fun runShellCommand(command: String): ToolExecutionResult {
         val trimmed = command.trim()
-        if (trimmed.isEmpty()) {
-            return errorResult("Shell command cannot be empty.")
-        }
+        if (trimmed.isEmpty()) return errorResult("Shell command cannot be empty.")
 
         val blockedReason = findDestructivePattern(trimmed)
         if (blockedReason != null) {
@@ -536,7 +1140,7 @@ class ToolExecutor(
         if (out.startsWith("ERROR")) {
             return shizukuErrorResult(
                 rawError = out,
-                fallbackHint = "If Shizuku is offline, explain that it stops after a reboot and needs to be started via Windows PC USB debugging."
+                fallbackHint = "Shizuku is optional. Use a native Android API tool if available, or tell the user this specific shell command needs Shizuku enabled."
             )
         }
 
@@ -551,6 +1155,189 @@ class ToolExecutor(
         )
     }
 
+    private fun settingsFallbackIfShizukuUnavailable(
+        rawError: String,
+        page: String,
+        taskDescription: String
+    ): ToolExecutionResult {
+        val unavailable = rawError.contains("[SHIZUKU_OFFLINE]") ||
+            rawError.contains("[SHIZUKU_UNAUTHORIZED]") ||
+            rawError.contains("[SHIZUKU_BIND_FAILED]") ||
+            rawError.contains("[SHIZUKU_DISCONNECTED]")
+        if (!unavailable) {
+            return shizukuErrorResult(
+                rawError = rawError,
+                fallbackHint = "Offer to open the Android Settings panel directly."
+            )
+        }
+
+        val opened = openSettingsPage(page)
+        val panelLabel = opened.output["label"]?.jsonPrimitive?.content ?: "Settings"
+        return ToolExecutionResult(
+            success = opened.success,
+            output = buildJsonObject {
+                put("success", opened.success)
+                put("method", "settings_panel")
+                put("openedSettings", opened.success)
+                put("panel", panelLabel)
+                put("requestedAction", taskDescription)
+                put(
+                    "message",
+                    "Opened $panelLabel so you can toggle $taskDescription directly (Shizuku is optional for silent toggles)."
+                )
+            },
+            summary = "Opened $panelLabel ($taskDescription)"
+        )
+    }
+
+    // ---- Internal Helpers ----
+
+    private fun hasContactsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun contactsPermissionError(): ToolExecutionResult {
+        return ToolExecutionResult(
+            success = false,
+            output = buildJsonObject {
+                put("success", false)
+                put("permissionRequired", "READ_CONTACTS")
+                put(
+                    "error",
+                    "Contacts permission is not granted yet. Tap Setup in the top bar to allow Contacts access."
+                )
+            },
+            summary = "Grant Contacts permission in Setup"
+        )
+    }
+
+    private fun queryContactsInternal(query: String, limit: Int): List<ContactMatch> {
+        val results = mutableListOf<ContactMatch>()
+        val seenKeys = mutableSetOf<String>()
+        val pattern = "%$query%"
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.TYPE
+        )
+        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} LIKE ? OR " +
+            "${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+
+        context.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            projection,
+            selection,
+            arrayOf(pattern, pattern),
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} ASC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+            val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
+            val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val typeCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
+
+            while (cursor.moveToNext() && results.size < limit) {
+                val id = if (idCol >= 0) cursor.getLong(idCol) else 0L
+                val name = if (nameCol >= 0) cursor.getString(nameCol).orEmpty().trim() else ""
+                val number = if (numCol >= 0) cursor.getString(numCol).orEmpty().trim() else ""
+                if (number.isEmpty()) continue
+                val key = "$id:${normalizeDigits(number)}"
+                if (!seenKeys.add(key)) continue
+                val typeCode = if (typeCol >= 0) cursor.getInt(typeCol) else ContactsContract.CommonDataKinds.Phone.TYPE_OTHER
+                val typeLabel = ContactsContract.CommonDataKinds.Phone.getTypeLabel(
+                    context.resources,
+                    typeCode,
+                    ""
+                ).toString().ifBlank { "Phone" }
+                results.add(ContactMatch(id = id, name = name.ifBlank { number }, number = number, typeLabel = typeLabel))
+            }
+        }
+        return results
+    }
+
+    private fun pickBestContact(query: String, matches: List<ContactMatch>): ContactMatch? {
+        if (matches.isEmpty()) return null
+        if (matches.size == 1) return matches.first()
+        val distinctIds = matches.map { it.id }.distinct()
+        if (distinctIds.size == 1) return matches.first()
+        val exact = matches.filter { it.name.equals(query, ignoreCase = true) }
+        if (exact.map { it.id }.distinct().size == 1) return exact.first()
+        return null
+    }
+
+    private fun looksLikePhoneNumber(input: String): Boolean {
+        val cleaned = input.replace(Regex("[+\\-()\\s]"), "")
+        return cleaned.length >= 3 && cleaned.all { it.isDigit() || it == '*' || it == '#' }
+    }
+
+    private fun normalizeDigits(input: String): String = input.filter { it.isDigit() }
+
+    private fun formatWhatsAppNumber(raw: String): String {
+        var digits = normalizeDigits(raw)
+        if (digits.startsWith("00")) {
+            digits = digits.drop(2)
+        }
+        if (digits.length == 10 && Locale.getDefault().country.equals("IN", ignoreCase = true)) {
+            digits = "91$digits"
+        }
+        return digits
+    }
+
+    private fun resolveAudioStream(stream: String): Int? = when (stream.trim().lowercase()) {
+        "media", "music", "video" -> AudioManager.STREAM_MUSIC
+        "ring", "ringer", "ringtone", "call" -> AudioManager.STREAM_RING
+        "alarm", "alarms" -> AudioManager.STREAM_ALARM
+        "notification", "notifications", "notif" -> AudioManager.STREAM_NOTIFICATION
+        else -> null
+    }
+
+    private fun streamDisplayName(streamType: Int): String = when (streamType) {
+        AudioManager.STREAM_MUSIC -> "media"
+        AudioManager.STREAM_RING -> "ring"
+        AudioManager.STREAM_ALARM -> "alarm"
+        AudioManager.STREAM_NOTIFICATION -> "notification"
+        else -> "media"
+    }
+
+    private fun resolveSettingsAction(page: String): Pair<String, String> = when (page) {
+        "wifi", "wi-fi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Settings.Panel.ACTION_WIFI to "Wi-Fi Panel"
+        } else {
+            Settings.ACTION_WIFI_SETTINGS to "Wi-Fi Settings"
+        }
+        "internet", "data", "mobile_data" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Settings.Panel.ACTION_INTERNET_CONNECTIVITY to "Internet Panel"
+        } else {
+            Settings.ACTION_WIFI_SETTINGS to "Wi-Fi Settings"
+        }
+        "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth Settings"
+        "private_dns", "dns", "wireless", "network" -> Settings.ACTION_WIRELESS_SETTINGS to "Network & DNS Settings"
+        "accessibility", "a11y" -> Settings.ACTION_ACCESSIBILITY_SETTINGS to "Accessibility Settings"
+        "volume", "sound", "audio" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Settings.Panel.ACTION_VOLUME to "Volume Panel"
+        } else {
+            Settings.ACTION_SOUND_SETTINGS to "Sound Settings"
+        }
+        "display", "brightness", "screen" -> Settings.ACTION_DISPLAY_SETTINGS to "Display Settings"
+        "battery", "power" -> Intent.ACTION_POWER_USAGE_SUMMARY to "Battery Settings"
+        "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS to "Apps Settings"
+        else -> Settings.ACTION_SETTINGS to "Settings"
+    }
+
+    private fun formatDuration(totalSeconds: Int): String {
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return buildList {
+            if (hours > 0) add("${hours}h")
+            if (minutes > 0) add("${minutes}m")
+            if (seconds > 0 || isEmpty()) add("${seconds}s")
+        }.joinToString(" ")
+    }
+
     private fun findDestructivePattern(command: String): String? {
         for ((pattern, reason) in BLOCKED_SHELL_PATTERNS) {
             if (pattern.containsMatchIn(command)) return reason
@@ -562,12 +1349,14 @@ class ToolExecutor(
         val status = when {
             rawError.contains("[SHIZUKU_OFFLINE]") -> "offline"
             rawError.contains("[SHIZUKU_UNAUTHORIZED]") -> "unauthorized"
+            rawError.contains("[SHIZUKU_BIND_FAILED]") -> "bind_failed"
             rawError.contains("[TIMEOUT]") -> "timeout"
             else -> "error"
         }
         val summary = when (status) {
-            "offline" -> "Shizuku offline (restart via PC ADB)"
+            "offline" -> "Shizuku optional add-on offline"
             "unauthorized" -> "Shizuku permission needed"
+            "bind_failed" -> "Shizuku service still binding"
             "timeout" -> "Shizuku command timed out"
             else -> rawError.take(80)
         }
@@ -577,9 +1366,7 @@ class ToolExecutor(
                 put("success", false)
                 put("shizukuStatus", status)
                 put("error", rawError)
-                if (status == "offline") {
-                    put("adbStartCommand", ShizukuManager.SHIZUKU_START_COMMAND)
-                }
+                if (status == "offline") put("adbStartCommand", ShizukuManager.SHIZUKU_START_COMMAND)
                 put("fallbackHint", fallbackHint)
             },
             summary = summary
@@ -591,9 +1378,7 @@ class ToolExecutor(
         val deadline = System.currentTimeMillis() + MAX_LAUNCH_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
             val currentPkg = service.lastPackageName
-            if (currentPkg == expectedPkg || (currentPkg.isNotBlank() && currentPkg != previousPkg)) {
-                return
-            }
+            if (currentPkg == expectedPkg || (currentPkg.isNotBlank() && currentPkg != previousPkg)) return
             delay(POLL_INTERVAL_MS)
         }
     }
@@ -601,16 +1386,14 @@ class ToolExecutor(
     private suspend fun waitForUiSettle(service: JarvisAccessibilityService, previousEventMs: Long) {
         val deadline = System.currentTimeMillis() + MAX_UI_SETTLE_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (service.lastEventTimeMs > previousEventMs) {
-                return
-            }
+            if (service.lastEventTimeMs > previousEventMs) return
             delay(POLL_INTERVAL_MS)
         }
     }
 
     private fun accessibilityDisabledError(): ToolExecutionResult =
         errorResult(
-            "JarvisAgent Accessibility Service is not enabled. Ask the user to tap Settings and enable JarvisAgent UI Control."
+            "JarvisAgent Accessibility Service is not enabled yet. Tap Setup in the top bar or open Accessibility Settings to enable JarvisAgent UI Control."
         )
 
     private fun missingArg(argName: String): ToolExecutionResult =
@@ -633,33 +1416,34 @@ class ToolExecutor(
 
     private fun JsonObject.intArg(key: String): Int? {
         val primitive = this[key] as? JsonPrimitive ?: return null
-        return primitive.intOrNull
-            ?: primitive.content.toDoubleOrNull()?.toInt()
+        return primitive.intOrNull ?: primitive.content.toDoubleOrNull()?.toInt()
     }
 
     private fun JsonObject.booleanArg(key: String): Boolean? {
         val primitive = this[key] as? JsonPrimitive ?: return null
-        return primitive.booleanOrNull
-            ?: primitive.jsonPrimitive.content.lowercase().toBooleanStrictOrNull()
+        return primitive.booleanOrNull ?: primitive.jsonPrimitive.content.lowercase().toBooleanStrictOrNull()
     }
 
-    private data class AppCandidate(
-        val label: String,
-        val packageName: String,
-        val score: Int
+    private data class AppCandidate(val label: String, val packageName: String, val score: Int)
+
+    private data class ContactMatch(
+        val id: Long,
+        val name: String,
+        val number: String,
+        val typeLabel: String
     )
 
     companion object {
+        private const val BYTES_PER_GB = 1024.0 * 1024.0 * 1024.0
+        private const val MAX_CONTACT_RESULTS = 15
+        private const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+        private const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+
         private val VALID_DIRECTIONS = setOf("up", "down", "left", "right")
         private val VALID_DNS_MODES = setOf("off", "opportunistic", "hostname")
         private val VALID_GLOBAL_ACTIONS = setOf(
-            "BACK",
-            "HOME",
-            "RECENTS",
-            "NOTIFICATIONS",
-            "QUICK_SETTINGS",
-            "LOCK_SCREEN",
-            "POWER_DIALOG"
+            "BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS", "LOCK_SCREEN", "POWER_DIALOG"
         )
         private val HOSTNAME_REGEX = Regex("^[a-zA-Z0-9.-]+$")
         private val BLOCKED_SHELL_PATTERNS = listOf(

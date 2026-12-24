@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.ChatEntry
 import com.jarvis.agent.agent.JarvisUiState
@@ -104,11 +106,18 @@ enum class AppTab(val label: String) {
     VOICE_LOCK("Voice Lock")
 }
 
+private enum class PillTone {
+    POSITIVE,
+    ACCENT,
+    WARNING,
+    MUTED
+}
+
 private val SAMPLE_PROMPTS = listOf(
+    "Battery kitni hai?",
+    "How many contacts?",
     "Flashlight jalao",
-    "Wi-Fi band karo",
-    "Spotify kholo",
-    "What's on my screen?"
+    "Set a 5 min timer"
 )
 
 @Composable
@@ -121,6 +130,7 @@ fun JarvisRootShell(
     shizukuAuthorized: Boolean,
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
+    onOpenSetup: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onBindShizukuService: () -> Unit,
@@ -156,6 +166,7 @@ fun JarvisRootShell(
             ttsEnabled = state.ttsEnabled,
             hasMessages = state.entries.isNotEmpty(),
             showChatControls = activeTab == AppTab.CHAT,
+            onOpenSetup = onOpenSetup,
             onLanguageSelected = onLanguageSelected,
             onTtsToggle = onTtsToggle,
             onClearChat = onClearChat
@@ -293,20 +304,24 @@ private fun ChatTabContent(
                     serviceEnabledInSettings -> "Awaiting bind"
                     else -> "Disabled"
                 },
-                isPositive = serviceConnected,
+                tone = if (serviceConnected) PillTone.POSITIVE else PillTone.WARNING,
                 onClick = onOpenAccessibilitySettings,
                 modifier = Modifier.weight(1f)
             )
 
             CompactStatusPill(
-                title = "Shizuku",
+                title = if (!shizukuRunning) "Power-user add-on" else "Shizuku",
                 subtitle = when {
-                    !shizukuRunning -> "Not Running"
+                    !shizukuRunning -> "Shizuku: Optional"
                     !shizukuAuthorized -> "Tap to Authorize"
                     shizukuBound -> "Connected"
                     else -> "Binding…"
                 },
-                isPositive = shizukuRunning && shizukuAuthorized && shizukuBound,
+                tone = when {
+                    shizukuRunning && shizukuAuthorized && shizukuBound -> PillTone.POSITIVE
+                    shizukuRunning -> PillTone.ACCENT
+                    else -> PillTone.MUTED
+                },
                 onClick = {
                     when {
                         !shizukuRunning -> showShizukuDialog = true
@@ -389,6 +404,7 @@ private fun DashboardHeader(
     ttsEnabled: Boolean,
     hasMessages: Boolean,
     showChatControls: Boolean,
+    onOpenSetup: () -> Unit,
     onLanguageSelected: (AppLanguage) -> Unit,
     onTtsToggle: () -> Unit,
     onClearChat: () -> Unit
@@ -396,7 +412,7 @@ private fun DashboardHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+            .padding(start = 18.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -413,7 +429,7 @@ private fun DashboardHeader(
                 color = JarvisColors.TextPrimary
             )
             Text(
-                text = modelName,
+                text = "v${BuildConfig.VERSION_NAME} · $modelName",
                 style = MaterialTheme.typography.labelSmall,
                 color = JarvisColors.TextSecondary,
                 maxLines = 1,
@@ -425,6 +441,14 @@ private fun DashboardHeader(
             selected = selectedLanguage,
             onSelected = onLanguageSelected
         )
+
+        IconButton(onClick = onOpenSetup) {
+            Icon(
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = "Setup & Permissions",
+                tint = JarvisColors.TextSecondary
+            )
+        }
 
         if (showChatControls) {
             IconButton(onClick = onTtsToggle) {
@@ -572,18 +596,25 @@ private fun WakeWordToggleBar(
 private fun CompactStatusPill(
     title: String,
     subtitle: String,
-    isPositive: Boolean,
+    tone: PillTone,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = if (isPositive) JarvisColors.ActiveGreenBg else JarvisColors.WarningAmberBg
-    val tintColor = if (isPositive) JarvisColors.ActiveGreen else JarvisColors.WarningAmber
+    val (bgColor, tintColor, borderAlpha) = when (tone) {
+        PillTone.POSITIVE -> Triple(JarvisColors.ActiveGreenBg, JarvisColors.ActiveGreen, 0.35f)
+        PillTone.ACCENT -> Triple(JarvisColors.AccentMuted, JarvisColors.Accent, 0.4f)
+        PillTone.WARNING -> Triple(JarvisColors.WarningAmberBg, JarvisColors.WarningAmber, 0.45f)
+        PillTone.MUTED -> Triple(JarvisColors.SurfaceElevated, JarvisColors.TextSecondary, 0.45f)
+    }
 
     Surface(
         modifier = modifier.clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
-        border = BorderStroke(1.dp, tintColor.copy(alpha = if (isPositive) 0.35f else 0.45f))
+        border = BorderStroke(
+            1.dp,
+            if (tone == PillTone.MUTED) JarvisColors.Border else tintColor.copy(alpha = borderAlpha)
+        )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -607,7 +638,7 @@ private fun CompactStatusPill(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelMedium,
-                    color = tintColor,
+                    color = if (tone == PillTone.MUTED) JarvisColors.TextPrimary else tintColor,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -640,14 +671,14 @@ private fun ShizukuSetupDialog(
         },
         title = {
             Text(
-                text = "Shizuku Not Running",
+                text = "Shizuku: Optional Add-on",
                 style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.2.sp)
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Without root, Shizuku stops after every phone reboot. Plug your phone into your Windows PC with USB debugging enabled and run:",
+                    text = "Jarvis already works without Shizuku! For Wi-Fi, Bluetooth, or Private DNS toggles, Jarvis automatically opens the exact Android Settings panel. Power users who want silent background toggles or ADB shell commands can start Shizuku via PC USB debugging:",
                     style = MaterialTheme.typography.bodyMedium,
                     fontSize = 13.sp,
                     color = JarvisColors.TextSecondary

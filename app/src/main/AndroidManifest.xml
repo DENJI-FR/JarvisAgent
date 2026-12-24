@@ -10,15 +10,17 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Required by AlarmClock.ACTION_SET_ALARM -->
+    <!-- Required by AlarmClock.ACTION_SET_ALARM and ACTION_SET_TIMER -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Standard contacts lookup for count/search, dialing by name, and WhatsApp drafts -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- Optional hardware feature so devices without a torch can still install the app -->
     <uses-feature
         android:name="android.hardware.camera.flash"
         android:required="false" />
 
-    <!-- Android 11+ package visibility for launching apps, speech recognition, TTS, and alarms -->
+    <!-- Android 11+ package visibility for apps, speech, TTS, alarms/timers, dialer, email, web, YouTube, and WhatsApp -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -33,6 +35,23 @@
         <intent>
             <action android:name="android.intent.action.SET_ALARM" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.SET_TIMER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
