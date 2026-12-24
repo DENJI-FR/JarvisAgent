@@ -31,13 +31,22 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          KEY="${GEMINI_API_KEY:-YOUR_GEMINI_API_KEY_HERE}"
-          printf 'GEMINI_API_KEY=%s\n' "$KEY" > local.properties
+          CLEAN_KEY="$(printf '%s' "$GEMINI_API_KEY" | tr -d '\r\n')"
+          if [ -z "$CLEAN_KEY" ]; then
+            echo "::error::GEMINI_API_KEY repository secret is missing or empty."
+            exit 1
+          fi
+          umask 077
+          printf 'GEMINI_API_KEY=%s\n' "$CLEAN_KEY" > local.properties
 
       - name: Build Debug APK
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+
+      - name: Cleanup local.properties
+        if: always()
+        run: rm -f local.properties
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
