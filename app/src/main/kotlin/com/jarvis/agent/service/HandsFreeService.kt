@@ -117,6 +117,9 @@ class HandsFreeService : Service(), TextToSpeech.OnInitListener {
             val langStatus = textToSpeech?.setLanguage(Locale.getDefault())
             ttsReady = langStatus != TextToSpeech.LANG_MISSING_DATA &&
                 langStatus != TextToSpeech.LANG_NOT_SUPPORTED
+            if (ttsReady) {
+                textToSpeech?.setSpeechRate(TTS_SPEECH_RATE)
+            }
             textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = Unit
 
@@ -515,7 +518,15 @@ class HandsFreeService : Service(), TextToSpeech.OnInitListener {
             handleRecognizedAlternatives(matches)
         }
 
-        override fun onPartialResults(partialResults: Bundle?) = Unit
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (System.currentTimeMillis() >= awaitingCommandUntilMs) return
+            val partial = partialResults
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+            if (!partial.isNullOrBlank()) {
+                session.onInputChange(partial)
+            }
+        }
 
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
     }
@@ -529,14 +540,15 @@ class HandsFreeService : Service(), TextToSpeech.OnInitListener {
         private const val ACTION_SPEAK_TEXT = "com.jarvis.agent.action.HANDS_FREE_SPEAK"
         private const val EXTRA_SPEAK_TEXT = "extra_speak_text"
 
+        private const val TTS_SPEECH_RATE = 1.1f
         private const val COMMAND_WINDOW_MS = 10_000L
         private const val WORK_WAKE_LOCK_TIMEOUT_MS = 45_000L
-        private const val INITIAL_LISTEN_DELAY_MS = 200L
-        private const val SHORT_RESTART_DELAY_MS = 250L
-        private const val NO_MATCH_RETRY_DELAY_MS = 450L
-        private const val POST_TTS_TAIL_DELAY_MS = 400L
-        private const val RETRY_ERROR_DELAY_MS = 1_000L
-        private const val BUSY_RETRY_DELAY_MS = 1_200L
+        private const val INITIAL_LISTEN_DELAY_MS = 150L
+        private const val SHORT_RESTART_DELAY_MS = 180L
+        private const val NO_MATCH_RETRY_DELAY_MS = 380L
+        private const val POST_TTS_TAIL_DELAY_MS = 300L
+        private const val RETRY_ERROR_DELAY_MS = 900L
+        private const val BUSY_RETRY_DELAY_MS = 1_100L
         private const val NETWORK_RETRY_DELAY_MS = 2_500L
 
         private val WAKE_PHRASE_REGEX = Regex(

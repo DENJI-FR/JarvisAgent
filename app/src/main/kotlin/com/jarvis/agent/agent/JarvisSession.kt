@@ -33,7 +33,7 @@ enum class HandsFreePhase(val label: String) {
     OFF("Tap to say \"Hey Jarvis\""),
     LISTENING_WAKE("Listening for \"Hey Jarvis\""),
     AWAITING_COMMAND("Listening for command…"),
-    PROCESSING("Thinking…"),
+    PROCESSING("Running…"),
     SPEAKING("Speaking reply…"),
     ERROR("Hands-free error")
 }
@@ -61,6 +61,7 @@ class JarvisSession private constructor(context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val toolExecutor = ToolExecutor(context.applicationContext)
+    private val fastRouter = FastCommandRouter(toolExecutor)
     private val agentClient = GeminiAgentClient(
         apiKey = BuildConfig.GEMINI_API_KEY,
         toolExecutor = toolExecutor
@@ -70,6 +71,12 @@ class JarvisSession private constructor(context: Context) {
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
+
+    fun prewarm() {
+        scope.launch {
+            agentClient.prewarmConnection()
+        }
+    }
 
     fun onInputChange(newText: String) {
         _uiState.update { it.copy(inputText = newText) }
@@ -136,17 +143,51 @@ class JarvisSession private constructor(context: Context) {
             return
         }
 
+        // Immediate UI feedback the instant the user sends or finishes speaking.
         _uiState.update { current ->
             current.copy(
                 entries = current.entries + ChatEntry.User(text = prompt),
                 inputText = "",
                 isRunning = true,
-                statusLine = "Thinking…",
+                statusLine = "Running…",
                 liveToolCalls = emptyList()
             )
         }
 
         activeJob = scope.launch {
+            val fastResult = fastRouter.tryExecute(
+                rawInput = prompt,
+                onToolCompleted = { record ->
+                    _uiState.update { current ->
+                        current.copy(liveToolCalls = current.liveToolCalls + record)
+                    }
+                }
+            )
+
+            if (fastResult != null) {
+                _uiState.update { current ->
+                    current.copy(
+                        entries = current.entries + ChatEntry.Assistant(
+                            text = fastResult.reply,
+                            toolCalls = listOf(fastResult.toolCall),
+                            isError = !fastResult.success
+                        ),
+                        isRunning = false,
+                        statusLine = "",
+                        liveToolCalls = emptyList()
+                    )
+                }
+
+                // Record lightweight plain-text history so follow-ups like "turn it off" keep context.
+                agentClient.recordExternalTurn(prompt, fastResult.toolCall, fastResult.reply)
+
+                if ((forceSpeak || _uiState.value.ttsEnabled) && fastResult.reply.isNotBlank()) {
+                    onSpeakReply(fastResult.reply)
+                }
+                onFinished(fastResult.reply)
+                return@launch
+            }
+
             val result = agentClient.runAgent(
                 userPrompt = prompt,
                 onStatusUpdate = { status ->

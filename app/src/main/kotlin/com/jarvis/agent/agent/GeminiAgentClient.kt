@@ -17,8 +17,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -49,18 +51,12 @@ class GeminiAgentClient(
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
-        encodeDefaults = true
+        encodeDefaults = false
     }
 
     private val prettyJson = Json {
         prettyPrint = true
     }
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
 
     private val historyMutex = Mutex()
     private val conversationHistory = mutableListOf<JsonObject>()
@@ -72,9 +68,58 @@ class GeminiAgentClient(
     }
 
     /**
+     * Performs a lightweight HEAD request to warm up DNS, TLS, and the shared HTTP/2 socket
+     * so the first real command skips cold-connection latency.
+     */
+    suspend fun prewarmConnection() = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url(PREWARM_URL)
+                .head()
+                .build()
+            sharedHttpClient.newCall(request).execute().use { /* keep connection warm in pool */ }
+        } catch (_: Exception) {
+            // Best-effort warmup only; ignore offline/timeout failures.
+        }
+    }
+
+    /**
+     * Records a locally executed FastCommandRouter action as compact plain text so follow-up
+     * requests like "turn it off" keep conversational context without wasting tool-call tokens.
+     */
+    suspend fun recordExternalTurn(
+        userPrompt: String,
+        toolRecord: ToolCallRecord,
+        reply: String
+    ) {
+        val entries = listOf(
+            buildJsonObject {
+                put("role", "user")
+                putJsonArray("parts") {
+                    add(buildJsonObject { put("text", userPrompt) })
+                }
+            },
+            buildJsonObject {
+                put("role", "model")
+                putJsonArray("parts") {
+                    add(
+                        buildJsonObject {
+                            put("text", "[${toolRecord.name}: ${toolRecord.resultSummary}] $reply")
+                        }
+                    )
+                }
+            }
+        )
+        historyMutex.withLock {
+            conversationHistory.addAll(entries)
+            trimHistoryLocked()
+        }
+    }
+
+    /**
      * Executes up to [maxSteps] Gemini generateContent turns for one user prompt.
-     * Raw model content parts (including thoughtSignature and functionCall.id)
-     * are preserved verbatim so multi-step tool calling works on Gemini 3+ models.
+     * Raw model parts (including thoughtSignature and functionCall.id) stay untouched
+     * during the active turn so multi-step tool calling works on Gemini 3+ models.
      */
     suspend fun runAgent(
         userPrompt: String,
@@ -103,7 +148,7 @@ class GeminiAgentClient(
         )
 
         for (step in 1..maxSteps) {
-            onStatusUpdate(if (step == 1) "Thinking…" else "Step $step/$maxSteps…")
+            onStatusUpdate(if (step == 1) "Running…" else "Step $step/$maxSteps…")
 
             val responseJson = try {
                 callGenerateContent(baseHistory + turnContents)
@@ -156,7 +201,7 @@ class GeminiAgentClient(
                 )
             }
 
-            // Keep raw model turn unmodified so thoughtSignature and call IDs stay intact.
+            // Preserve raw model content during this turn for thoughtSignature & call ID matching.
             turnContents.add(ensureModelRole(modelContent))
 
             val responseParts = buildJsonArray {
@@ -247,7 +292,7 @@ class GeminiAgentClient(
                 .post(requestBody)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            sharedHttpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code}: ${extractErrorMessage(rawBody)}")
@@ -268,15 +313,82 @@ class GeminiAgentClient(
     }
 
     private suspend fun commitHistory(newTurn: List<JsonObject>) {
+        // Shrink verbose tool-response payloads once a turn finishes so later prompts stay lean.
+        val compactedTurn = newTurn.map(::compactHistoricalContent)
         historyMutex.withLock {
-            conversationHistory.addAll(newTurn)
-            while (conversationHistory.size > MAX_HISTORY_ENTRIES) {
-                val nextPlainUserIndex = (1 until conversationHistory.size).firstOrNull { idx ->
-                    isPlainUserText(conversationHistory[idx])
-                } ?: break
-                repeat(nextPlainUserIndex) {
-                    conversationHistory.removeAt(0)
+            conversationHistory.addAll(compactedTurn)
+            trimHistoryLocked()
+        }
+    }
+
+    private fun compactHistoricalContent(content: JsonObject): JsonObject {
+        val role = content["role"]?.jsonPrimitive?.content ?: return content
+        val parts = content["parts"]?.jsonArray ?: return content
+        if (role != "user") return content
+
+        var changed = false
+        val newParts = buildJsonArray {
+            for (part in parts) {
+                val obj = part as? JsonObject
+                val fnResp = obj?.get("functionResponse")?.jsonObject
+                if (fnResp == null) {
+                    add(part)
+                    continue
                 }
+                val respObj = fnResp["response"]?.jsonObject
+                val serializedLen = respObj?.toString()?.length ?: 0
+                if (respObj != null && serializedLen > MAX_HISTORICAL_TOOL_JSON_CHARS) {
+                    changed = true
+                    val prunedResponse = buildJsonObject {
+                        respObj["success"]?.let { put("success", it) }
+                        respObj["elementCount"]?.let { put("elementCount", it) }
+                        respObj["packageName"]?.let { put("packageName", it) }
+                        respObj["output"]?.let { rawOut ->
+                            val text = rawOut.toString()
+                            if (text.length > 180) {
+                                put("output", text.take(160) + "…[pruned]")
+                            } else {
+                                put("output", rawOut)
+                            }
+                        }
+                        put("pruned", true)
+                    }
+                    add(
+                        buildJsonObject {
+                            putJsonObject("functionResponse") {
+                                fnResp["id"]?.let { put("id", it) }
+                                fnResp["name"]?.let { put("name", it) }
+                                put("response", prunedResponse)
+                            }
+                        }
+                    )
+                } else {
+                    add(part)
+                }
+            }
+        }
+        return if (changed) {
+            buildJsonObject {
+                put("role", role)
+                put("parts", newParts)
+            }
+        } else {
+            content
+        }
+    }
+
+    /**
+     * Retains at most the last [MAX_HISTORY_TURNS] plain-text user turns while never
+     * splitting a functionCall/functionResponse pair.
+     */
+    private fun trimHistoryLocked() {
+        val turnStarts = conversationHistory.indices.filter { idx ->
+            isPlainUserText(conversationHistory[idx])
+        }
+        if (turnStarts.size > MAX_HISTORY_TURNS) {
+            val dropCount = turnStarts[turnStarts.size - MAX_HISTORY_TURNS]
+            repeat(dropCount) {
+                conversationHistory.removeAt(0)
             }
         }
     }
@@ -308,17 +420,14 @@ class GeminiAgentClient(
     }
 
     private fun buildSystemPrompt(): String {
-        val now = SimpleDateFormat("EEEE, MMMM d, yyyy HH:mm", Locale.getDefault()).format(Date())
+        val now = SimpleDateFormat("EEE, MMM d, yyyy HH:mm", Locale.getDefault()).format(Date())
         return buildString {
-            appendLine("You are JarvisAgent, a concise voice/text Android assistant.")
-            appendLine("Local time: $now.")
-            appendLine("Use tools to open apps, inspect UI elements, tap, type, scroll, navigate, set alarms, toggle the flashlight, and control Private DNS, Wi-Fi, Bluetooth, or safe ADB shell commands via Shizuku.")
-            appendLine("Inspect screen elements before clicking or typing in an unseen app.")
-            appendLine("For scroll_screen, 'down' reveals content below and 'up' reveals content above.")
-            appendLine("For 'lock my phone' or 'turn off my screen', call global_action with LOCK_SCREEN. For 'turn off my phone', 'power off', 'restart', or 'power menu', call global_action with POWER_DIALOG so the user can confirm from the system menu (never silently shut down).")
-            appendLine("If a Shizuku tool reports Shizuku is offline (likely after a reboot), tell the user to reconnect via PC USB debugging and run the Shizuku start command, or offer to open the relevant Settings page / use AccessibilityService.")
-            appendLine("Report actual tool outcomes honestly; if Accessibility Service is disabled, ask the user to enable it.")
-            append("Keep final replies brief and clear for text-to-speech playback.")
+            appendLine("You are JarvisAgent, a fast Android voice/text assistant. Local time: $now.")
+            appendLine("Use tools for app launch, screen reading/clicking/typing/scrolling, alarms, torch, Private DNS, Wi-Fi, Bluetooth, and safe Shizuku shell commands.")
+            appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
+            appendLine("Use global_action LOCK_SCREEN for 'lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
+            appendLine("If Shizuku is offline, mention restarting via PC USB ADB or offer a Settings fallback. Be honest if Accessibility is disabled.")
+            append("Keep final replies very brief and natural for speech.")
         }
     }
 
@@ -347,14 +456,14 @@ class GeminiAgentClient(
                         put("name", "get_screen_elements")
                         put(
                             "description",
-                            "Read visible/interactive UI nodes on the active screen with text, contentDescription, className, clickable, editable, boundsCenterX, boundsCenterY."
+                            "Read compact visible/interactive UI nodes on the active screen (text, contentDescription, className, clickable, editable, boundsCenterX, boundsCenterY)."
                         )
                     }
                 )
                 add(
                     declareFunction(
                         name = "click_element",
-                        description = "Click the visible UI node matching text or contentDescription (or its clickable ancestor).",
+                        description = "Click the visible UI node matching text or contentDescription (or its clickable parent).",
                         properties = buildJsonObject {
                             putJsonObject("text") {
                                 put("type", "STRING")
@@ -485,7 +594,7 @@ class GeminiAgentClient(
                             }
                             putJsonObject("hostname") {
                                 put("type", "STRING")
-                                put("description", "DNS-over-TLS hostname (required when mode is 'hostname', e.g. 'dns.adguard-dns.com' or 'one.one.one.one').")
+                                put("description", "DNS-over-TLS hostname (required when mode is 'hostname', e.g. 'dns.adguard-dns.com').")
                             }
                         },
                         required = listOf("mode")
@@ -524,7 +633,7 @@ class GeminiAgentClient(
                         properties = buildJsonObject {
                             putJsonObject("command") {
                                 put("type", "STRING")
-                                put("description", "Shell command to execute (e.g. 'dumpsys battery' or 'settings get global private_dns_mode').")
+                                put("description", "Shell command to execute (e.g. 'dumpsys battery').")
                             }
                         },
                         required = listOf("command")
@@ -552,15 +661,30 @@ class GeminiAgentClient(
     }
 
     companion object {
-        // Configurable Gemini model. Alternatives: "gemini-3.6-flash", "gemini-helium".
+        // Fastest high-throughput model for function calling.
         const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
-        // Recommended for multi-step agent loops on Gemini 3.5 Flash-Lite.
-        const val DEFAULT_THINKING_LEVEL = "MEDIUM"
+        // Minimal thinking skips extra reasoning latency on direct phone actions.
+        const val DEFAULT_THINKING_LEVEL = "MINIMAL"
         const val MAX_STEPS = 6
         const val PLACEHOLDER_API_KEY = "YOUR_GEMINI_API_KEY_HERE"
 
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-        private const val MAX_HISTORY_ENTRIES = 24
+        private const val PREWARM_URL = "https://generativelanguage.googleapis.com/"
+        private const val MAX_HISTORY_TURNS = 6
+        private const val MAX_HISTORICAL_TOOL_JSON_CHARS = 320
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        // Shared persistent OkHttpClient with HTTP/2 connection pooling and tight timeouts.
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                .pingInterval(20, TimeUnit.SECONDS)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
     }
 }

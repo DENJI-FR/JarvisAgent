@@ -33,7 +33,7 @@ class ToolExecutor(
     private val shizukuManager: ShizukuManager = ShizukuManager.getInstance(context)
 ) {
 
-    private val json = Json { encodeDefaults = true }
+    private val json = Json { encodeDefaults = false }
 
     suspend fun execute(name: String, args: JsonObject): ToolExecutionResult {
         return when (name) {
@@ -180,8 +180,9 @@ class ToolExecutor(
         } ?: return errorResult("Found ${best.label} (${best.packageName}), but it has no launch intent.")
 
         return try {
+            val previousPkg = JarvisAccessibilityService.current?.lastPackageName.orEmpty()
             context.startActivity(launchIntent)
-            delay(UI_SETTLE_AFTER_LAUNCH_MS)
+            waitForPackageChange(previousPkg, expectedPkg = best.packageName)
             ToolExecutionResult(
                 success = true,
                 output = buildJsonObject {
@@ -223,8 +224,9 @@ class ToolExecutor(
         val service = JarvisAccessibilityService.current
             ?: return accessibilityDisabledError()
 
+        val prevEvent = service.lastEventTimeMs
         val clicked = service.clickNodeByText(text)
-        if (clicked) delay(UI_SETTLE_AFTER_ACTION_MS)
+        if (clicked) waitForUiSettle(service, prevEvent)
         return ToolExecutionResult(
             success = clicked,
             output = buildJsonObject {
@@ -242,8 +244,9 @@ class ToolExecutor(
         val service = JarvisAccessibilityService.current
             ?: return accessibilityDisabledError()
 
+        val prevEvent = service.lastEventTimeMs
         val tapped = service.tapCoordinates(x.toFloat(), y.toFloat())
-        if (tapped) delay(UI_SETTLE_AFTER_ACTION_MS)
+        if (tapped) waitForUiSettle(service, prevEvent)
         return ToolExecutionResult(
             success = tapped,
             output = buildJsonObject {
@@ -286,8 +289,9 @@ class ToolExecutor(
         if (normalized !in VALID_DIRECTIONS) {
             return errorResult("Invalid scroll direction \"$direction\". Use up, down, left, or right.")
         }
+        val prevEvent = service.lastEventTimeMs
         val scrolled = service.performScroll(normalized)
-        if (scrolled) delay(UI_SETTLE_AFTER_ACTION_MS)
+        if (scrolled) waitForUiSettle(service, prevEvent)
         return ToolExecutionResult(
             success = scrolled,
             output = buildJsonObject {
@@ -309,8 +313,9 @@ class ToolExecutor(
 
         val service = JarvisAccessibilityService.current
         if (service != null) {
+            val prevEvent = service.lastEventTimeMs
             val executed = service.pressGlobal(normalized)
-            if (executed) delay(UI_SETTLE_AFTER_ACTION_MS)
+            if (executed) waitForUiSettle(service, prevEvent)
             return ToolExecutionResult(
                 success = executed,
                 output = buildJsonObject {
@@ -581,6 +586,28 @@ class ToolExecutor(
         )
     }
 
+    private suspend fun waitForPackageChange(previousPkg: String, expectedPkg: String) {
+        val service = JarvisAccessibilityService.current ?: return
+        val deadline = System.currentTimeMillis() + MAX_LAUNCH_WAIT_MS
+        while (System.currentTimeMillis() < deadline) {
+            val currentPkg = service.lastPackageName
+            if (currentPkg == expectedPkg || (currentPkg.isNotBlank() && currentPkg != previousPkg)) {
+                return
+            }
+            delay(POLL_INTERVAL_MS)
+        }
+    }
+
+    private suspend fun waitForUiSettle(service: JarvisAccessibilityService, previousEventMs: Long) {
+        val deadline = System.currentTimeMillis() + MAX_UI_SETTLE_WAIT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (service.lastEventTimeMs > previousEventMs) {
+                return
+            }
+            delay(POLL_INTERVAL_MS)
+        }
+    }
+
     private fun accessibilityDisabledError(): ToolExecutionResult =
         errorResult(
             "JarvisAgent Accessibility Service is not enabled. Ask the user to tap Settings and enable JarvisAgent UI Control."
@@ -648,8 +675,9 @@ class ToolExecutor(
             Regex("\\bfastboot\\b", RegexOption.IGNORE_CASE) to "fastboot",
             Regex(":\\(\\)\\s*\\{") to "fork bomb"
         )
-        private const val UI_SETTLE_AFTER_LAUNCH_MS = 700L
-        private const val UI_SETTLE_AFTER_ACTION_MS = 300L
-        private const val UI_SETTLE_SHORT_MS = 150L
+        private const val POLL_INTERVAL_MS = 40L
+        private const val MAX_LAUNCH_WAIT_MS = 600L
+        private const val MAX_UI_SETTLE_WAIT_MS = 220L
+        private const val UI_SETTLE_SHORT_MS = 50L
     }
 }

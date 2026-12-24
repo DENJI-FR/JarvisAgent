@@ -704,7 +704,7 @@ private fun LiveProgressBubble(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 toolCalls.forEach { call ->
-                    CollapsibleToolChip(record = call)
+                    CollapsibleToolChip(record = call, showInlineSummary = true)
                 }
             }
         }
@@ -735,7 +735,10 @@ private fun LiveProgressBubble(
 }
 
 @Composable
-private fun CollapsibleToolChip(record: ToolCallRecord) {
+private fun CollapsibleToolChip(
+    record: ToolCallRecord,
+    showInlineSummary: Boolean = false
+) {
     var expanded by remember { mutableStateOf(false) }
     val statusColor = if (record.success) JarvisColors.ActiveGreen else JarvisColors.ErrorRed
 
@@ -758,9 +761,16 @@ private fun CollapsibleToolChip(record: ToolCallRecord) {
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = record.name,
+                    text = if (showInlineSummary && record.resultSummary.isNotBlank()) {
+                        "${record.name} · ${record.resultSummary}"
+                    } else {
+                        record.name
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = JarvisColors.TextPrimary
+                    color = JarvisColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = if (showInlineSummary) 240.dp else 180.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Icon(

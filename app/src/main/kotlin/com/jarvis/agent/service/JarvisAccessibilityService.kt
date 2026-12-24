@@ -26,11 +26,11 @@ import kotlin.coroutines.resume
 
 @Serializable
 data class ScreenElement(
-    val text: String,
-    val contentDescription: String,
+    val text: String = "",
+    val contentDescription: String = "",
     val className: String,
-    val clickable: Boolean,
-    val editable: Boolean,
+    val clickable: Boolean = false,
+    val editable: Boolean = false,
     val boundsCenterX: Int,
     val boundsCenterY: Int
 )
@@ -43,15 +43,28 @@ class JarvisAccessibilityService : AccessibilityService() {
     var lastPackageName: String = ""
         private set
 
+    @Volatile
+    var lastEventTimeMs: Long = 0L
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         _instance.value = this
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString()
+        if (event == null) return
+        val pkg = event.packageName?.toString()
         if (!pkg.isNullOrBlank()) {
             lastPackageName = pkg
+        }
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                lastEventTimeMs = System.currentTimeMillis()
+            }
         }
     }
 
@@ -83,18 +96,30 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Traverses the active window node tree and returns a concise, token-efficient
-     * snapshot of visible or interactive UI elements.
+     * Traverses the active window node tree, strips invisible/empty/off-screen nodes,
+     * prioritizes interactive elements, and caps output at [MAX_ELEMENTS].
      */
     fun getScreenElements(): List<ScreenElement> {
         val root = getActiveRootNode() ?: return emptyList()
-        val elements = mutableListOf<ScreenElement>()
+        val (screenW, screenH) = getScreenSize()
+        val screenBounds = Rect(0, 0, screenW, screenH)
+        val interactive = mutableListOf<ScreenElement>()
+        val informational = mutableListOf<ScreenElement>()
         try {
-            collectElements(root, elements, depth = 0)
+            collectElements(root, screenBounds, interactive, informational, depth = 0)
         } finally {
             safeRecycle(root)
         }
-        return elements
+        val combined = ArrayList<ScreenElement>(MAX_ELEMENTS)
+        for (el in interactive) {
+            if (combined.size >= MAX_ELEMENTS) break
+            combined.add(el)
+        }
+        for (el in informational) {
+            if (combined.size >= MAX_ELEMENTS) break
+            combined.add(el)
+        }
+        return combined
     }
 
     /**
@@ -250,46 +275,61 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     private fun collectElements(
         node: AccessibilityNodeInfo,
-        out: MutableList<ScreenElement>,
+        screenBounds: Rect,
+        interactive: MutableList<ScreenElement>,
+        informational: MutableList<ScreenElement>,
         depth: Int
     ) {
-        if (out.size >= MAX_ELEMENTS || depth > MAX_TRAVERSAL_DEPTH) return
+        if (depth > MAX_TRAVERSAL_DEPTH) return
+        if (interactive.size >= MAX_ELEMENTS && informational.size >= MAX_ELEMENTS) return
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val visible = node.isVisibleToUser && !rect.isEmpty && rect.width() > 0 && rect.height() > 0
+        val onScreen = node.isVisibleToUser &&
+            !rect.isEmpty &&
+            rect.width() > 0 &&
+            rect.height() > 0 &&
+            Rect.intersects(screenBounds, rect)
 
-        if (visible) {
+        if (onScreen) {
             val text = node.text?.toString()?.trim().orEmpty().truncate(MAX_TEXT_LENGTH)
             val desc = node.contentDescription?.toString()?.trim().orEmpty().truncate(MAX_TEXT_LENGTH)
             val clickable = node.isClickable
             val editable = node.isEditable
+            val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
+            val isFullScreenWrapper = rect.width() >= screenBounds.width() &&
+                rect.height() >= screenBounds.height() &&
+                !hasLabel &&
+                !editable
 
-            if (text.isNotEmpty() || desc.isNotEmpty() || clickable || editable) {
+            if ((hasLabel || clickable || editable) && !isFullScreenWrapper) {
                 val shortClass = node.className?.toString()
                     ?.substringAfterLast('.')
                     ?.ifBlank { "View" }
                     ?: "View"
-                out.add(
-                    ScreenElement(
-                        text = text,
-                        contentDescription = desc,
-                        className = shortClass,
-                        clickable = clickable,
-                        editable = editable,
-                        boundsCenterX = rect.centerX(),
-                        boundsCenterY = rect.centerY()
-                    )
+                val element = ScreenElement(
+                    text = text,
+                    contentDescription = desc,
+                    className = shortClass,
+                    clickable = clickable,
+                    editable = editable,
+                    boundsCenterX = rect.centerX().coerceIn(0, screenBounds.width() - 1),
+                    boundsCenterY = rect.centerY().coerceIn(0, screenBounds.height() - 1)
                 )
+                if (clickable || editable) {
+                    if (interactive.size < MAX_ELEMENTS) interactive.add(element)
+                } else if (hasLabel && informational.size < MAX_ELEMENTS) {
+                    informational.add(element)
+                }
             }
         }
 
         val count = node.childCount
         for (i in 0 until count) {
-            if (out.size >= MAX_ELEMENTS) break
+            if (interactive.size >= MAX_ELEMENTS && informational.size >= MAX_ELEMENTS) break
             val child = node.getChild(i) ?: continue
             try {
-                collectElements(child, out, depth + 1)
+                collectElements(child, screenBounds, interactive, informational, depth + 1)
             } finally {
                 safeRecycle(child)
             }
@@ -474,13 +514,13 @@ class JarvisAccessibilityService : AccessibilityService() {
     )
 
     companion object {
-        private const val MAX_ELEMENTS = 120
-        private const val MAX_TRAVERSAL_DEPTH = 24
-        private const val MAX_TEXT_LENGTH = 140
+        private const val MAX_ELEMENTS = 45
+        private const val MAX_TRAVERSAL_DEPTH = 20
+        private const val MAX_TEXT_LENGTH = 80
         private const val MAX_ANCESTOR_HOPS = 6
-        private const val TAP_DURATION_MS = 60L
-        private const val SCROLL_DURATION_MS = 350L
-        private const val GESTURE_TIMEOUT_MS = 3_000L
+        private const val TAP_DURATION_MS = 45L
+        private const val SCROLL_DURATION_MS = 260L
+        private const val GESTURE_TIMEOUT_MS = 2_000L
 
         private val _instance = MutableStateFlow<JarvisAccessibilityService?>(null)
         val instance: StateFlow<JarvisAccessibilityService?> = _instance.asStateFlow()

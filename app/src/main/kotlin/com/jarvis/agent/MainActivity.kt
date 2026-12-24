@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         )
 
         shizukuManager = ShizukuManager.getInstance(this).apply { initialize() }
+        com.jarvis.agent.agent.JarvisSession.getInstance(this).prewarm()
         textToSpeech = TextToSpeech(this, this)
 
         setContent {
@@ -185,6 +186,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             val langResult = textToSpeech?.setLanguage(Locale.getDefault())
             ttsReady = langResult != TextToSpeech.LANG_MISSING_DATA &&
                 langResult != TextToSpeech.LANG_NOT_SUPPORTED
+            if (ttsReady) {
+                textToSpeech?.setSpeechRate(TTS_SPEECH_RATE)
+            }
         } else {
             ttsReady = false
         }
@@ -345,5 +349,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         textToSpeech?.shutdown()
         textToSpeech = null
         super.onDestroy()
+    }
+
+    companion object {
+        private const val TTS_SPEECH_RATE = 1.1f
     }
 }
