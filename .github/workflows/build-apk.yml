@@ -3,6 +3,7 @@ name: Build Debug APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
     paths-ignore:
       - 'README.md'
       - 'releases/**'
@@ -14,6 +15,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,16 +56,54 @@ jobs:
         if: always()
         run: rm -f local.properties
 
-      - name: Upload APK artifact
+      - name: Prepare versioned standalone APK
+        id: meta
+        run: |
+          VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')"
+          if [ -z "$VERSION" ]; then
+            VERSION="1.0.0"
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VERSION}"
+          fi
+          APK_NAME="JarvisAgent-${TAG}.apk"
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/${APK_NAME}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=dist/${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish standalone APK to GitHub Release
+        id: publish_release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: JarvisAgent ${{ steps.meta.outputs.tag }}
+          body: |
+            Standalone debug APK built from commit `${{ github.sha }}` (workflow run #${{ github.run_number }}).
+            Download **${{ steps.meta.outputs.apk_name }}** directly below (no unzipping required).
+          files: ${{ steps.meta.outputs.apk_path }}
+          make_latest: 'true'
+
+      - name: Fallback - commit APK to releases/JarvisAgent-latest.apk
+        if: steps.publish_release.outcome == 'failure'
+        run: |
+          rm -f local.properties
+          mkdir -p releases
+          cp app/build/outputs/apk/debug/app-debug.apk releases/JarvisAgent-latest.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add releases/JarvisAgent-latest.apk
+          if ! git diff --cached --quiet; then
+            git commit -m "Update releases/JarvisAgent-latest.apk (release fallback) [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Upload backup APK artifact (zipped by GitHub)
         uses: actions/upload-artifact@v4
         with:
           name: JarvisAgent-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Publish v1.0.0 Release APK (on manual run)
-        if: github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.0
-          name: JarvisAgent v1.0.0
-          files: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.meta.outputs.apk_path }}
