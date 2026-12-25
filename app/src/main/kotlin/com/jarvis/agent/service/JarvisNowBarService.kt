@@ -112,6 +112,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
 
             ACTION_ESSENTIAL_KEY_LISTEN -> {
                 if (!Settings.canDrawOverlays(this)) {
+                    JarvisAccessibilityService.setEssentialListening(false)
                     stopOverlay()
                     return START_NOT_STICKY
                 }
@@ -120,7 +121,19 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                 promoteForeground()
                 ensureOverlayAttached()
                 setExpanded(true)
+                JarvisAccessibilityService.setEssentialListening(true)
                 mainHandler.postDelayed({ startQuickListen() }, 90L)
+                return START_NOT_STICKY
+            }
+
+            ACTION_ESSENTIAL_KEY_STOP -> {
+                autoCollapseAfterReply = false
+                stopQuickListen(resetEssentialState = true)
+                setExpanded(false)
+                if (launchedByEssentialKey) {
+                    launchedByEssentialKey = false
+                    stopOverlay()
+                }
                 return START_NOT_STICKY
             }
 
@@ -185,6 +198,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun handleEssentialAutoCollapseIfNeeded() {
+        JarvisAccessibilityService.setEssentialListening(false)
         if (!autoCollapseAfterReply) return
         autoCollapseAfterReply = false
         val shouldDismiss = launchedByEssentialKey
@@ -564,6 +578,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     isListeningLocal = true
                     session.setListening(true)
+                    JarvisAccessibilityService.setEssentialListening(true)
                     ArcReactorState.setMode(ReactorMode.LISTENING)
                     glyphController.onListeningStarted()
                     statusText?.text = "Listening…"
@@ -582,9 +597,10 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     releaseRecognizer()
                     isListeningLocal = false
                     session.setListening(false)
+                    JarvisAccessibilityService.setEssentialListening(false)
                     ArcReactorState.setMode(ReactorMode.IDLE)
                     glyphController.onIdle()
-                    WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                    resumeWakeWordIfAllowed()
                     handleEssentialAutoCollapseIfNeeded()
                 }
 
@@ -592,6 +608,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     releaseRecognizer()
                     isListeningLocal = false
                     session.setListening(false)
+                    JarvisAccessibilityService.setEssentialListening(false)
                     val candidates = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.map { it.trim() }
@@ -603,7 +620,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                             candidates = candidates,
                             forceSpeak = true,
                             onFinished = { reply ->
-                                WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                                resumeWakeWordIfAllowed()
                                 if (reply.isBlank() || !ttsReady) {
                                     handleEssentialAutoCollapseIfNeeded()
                                 }
@@ -615,7 +632,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     } else {
                         ArcReactorState.setMode(ReactorMode.IDLE)
                         glyphController.onIdle()
-                        WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                        resumeWakeWordIfAllowed()
                         handleEssentialAutoCollapseIfNeeded()
                     }
                 }
@@ -652,17 +669,30 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
         }
         isListeningLocal = true
         session.setListening(true)
+        JarvisAccessibilityService.setEssentialListening(true)
         ArcReactorState.setMode(ReactorMode.LISTENING)
         speechRecognizer?.startListening(intent)
     }
 
-    private fun stopQuickListen() {
+    private fun stopQuickListen(resetEssentialState: Boolean = true) {
         releaseRecognizer()
         isListeningLocal = false
         session.setListening(false)
+        if (resetEssentialState) {
+            JarvisAccessibilityService.setEssentialListening(false)
+        }
         ArcReactorState.setMode(ReactorMode.IDLE)
         glyphController.onIdle()
-        WakeWordService.resumeAfterExternalMic(this)
+        resumeWakeWordIfAllowed()
+    }
+
+    private fun resumeWakeWordIfAllowed() {
+        val essentialOnly = runCatching {
+            com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(this).state.value.essentialKeyOnlyMode
+        }.getOrDefault(false)
+        if (!essentialOnly) {
+            WakeWordService.resumeAfterExternalMic(this)
+        }
     }
 
     private fun speakReply(message: String) {
@@ -695,6 +725,11 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
         val sr = speechRecognizer ?: return
         speechRecognizer = null
         try {
+            sr.stopListening()
+        } catch (_: Throwable) {
+            // Safe teardown.
+        }
+        try {
             sr.cancel()
             sr.destroy()
         } catch (_: Throwable) {
@@ -705,6 +740,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
     private fun stopOverlay() {
         releaseRecognizer()
         stopSpeaking()
+        JarvisAccessibilityService.setEssentialListening(false)
         overlayRoot?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -723,6 +759,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         serviceScope.cancel()
         releaseRecognizer()
+        JarvisAccessibilityService.setEssentialListening(false)
         textToSpeech?.stop()
         textToSpeech?.shutdown()
         textToSpeech = null
@@ -835,6 +872,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
         private const val ACTION_STOP = "com.jarvis.agent.action.NOW_BAR_STOP"
         private const val ACTION_LISTEN = "com.jarvis.agent.action.NOW_BAR_LISTEN"
         private const val ACTION_ESSENTIAL_KEY_LISTEN = "com.jarvis.agent.action.NOW_BAR_ESSENTIAL_KEY_LISTEN"
+        private const val ACTION_ESSENTIAL_KEY_STOP = "com.jarvis.agent.action.NOW_BAR_ESSENTIAL_KEY_STOP"
         private const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
 
         private val _isRunning = MutableStateFlow(false)
@@ -866,6 +904,14 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                 action = ACTION_ESSENTIAL_KEY_LISTEN
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun stopEssentialKeyListen(context: Context) {
+            if (!_isRunning.value) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply {
+                action = ACTION_ESSENTIAL_KEY_STOP
+            }
+            runCatching { context.startService(intent) }
         }
     }
 }

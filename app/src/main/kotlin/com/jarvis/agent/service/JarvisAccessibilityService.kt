@@ -18,6 +18,9 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.Display
@@ -28,8 +31,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import com.jarvis.agent.MainActivity
+import com.jarvis.agent.agent.JarvisSession
 import com.jarvis.agent.agent.VoiceSettingsStore
-import com.jarvis.agent.data.EssentialKeyTriggerMode
 import com.jarvis.agent.data.ModeAndKeyPreferences
 import com.jarvis.agent.glyph.GlyphController
 import kotlinx.coroutines.CoroutineScope
@@ -66,21 +69,18 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     private lateinit var glyphController: GlyphController
     private var warningTts: TextToSpeech? = null
     private var warningTtsReady = false
+    private var bgSpeechRecognizer: SpeechRecognizer? = null
 
     private var lastBlockedPkg: String = ""
     private var lastBlockedAtMs: Long = 0L
 
-    // Essential Key gesture state machine
-    private var keyDownTimeMs: Long = 0L
-    private var longPressFired: Boolean = false
-    private var lastTapUpTimeMs: Long = 0L
+    // Essential Key gesture state machine:
+    // 1st single press -> MIC ON (background), 2nd single press -> MIC OFF, Long press (550ms) -> Open app.
+    private var longPressHandled: Boolean = false
     private var justCapturedDetectKey: Boolean = false
     private val longPressRunnable = Runnable {
-        longPressFired = true
-        fireEssentialKeyTrigger()
-    }
-    private val pendingSingleTapRunnable = Runnable {
-        fireEssentialKeyTrigger()
+        longPressHandled = true
+        openFullJarvisAppFromLongPress()
     }
 
     @Volatile
@@ -235,73 +235,222 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         }
         if (!matchesSavedKey) return super.onKeyEvent(event)
 
-        when (state.essentialKeyTriggerMode) {
-            EssentialKeyTriggerMode.SINGLE_PRESS -> {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    fireEssentialKeyTrigger()
-                }
-                return true
-            }
-
-            EssentialKeyTriggerMode.LONG_PRESS -> {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    longPressFired = false
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    longPressHandled = false
                     mainHandler.removeCallbacks(longPressRunnable)
                     mainHandler.postDelayed(longPressRunnable, LONG_PRESS_MS)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    mainHandler.removeCallbacks(longPressRunnable)
                 }
                 return true
             }
 
-            EssentialKeyTriggerMode.DOUBLE_PRESS -> {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    keyDownTimeMs = System.currentTimeMillis()
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastTapUpTimeMs <= DOUBLE_PRESS_WINDOW_MS) {
-                        lastTapUpTimeMs = 0L
-                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
-                        fireEssentialKeyTrigger()
-                    } else {
-                        lastTapUpTimeMs = now
-                    }
+            KeyEvent.ACTION_UP -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (longPressHandled) {
+                    // Long press already opened the app — do NOT toggle mic on release.
+                    longPressHandled = false
+                    return true
                 }
+                toggleEssentialKeyMicInBackground()
                 return true
             }
+
+            else -> return true
         }
     }
 
-    private fun fireEssentialKeyTrigger() {
+    private fun toggleEssentialKeyMicInBackground() {
         mainHandler.post {
-            performCrispHaptic()
-            runCatching {
-                if (::glyphController.isInitialized) glyphController.onListeningStarted()
-            }
-            if (Settings.canDrawOverlays(this)) {
-                JarvisNowBarService.triggerEssentialKeyListen(this)
-            } else {
-                val launch = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(MainActivity.EXTRA_AUTO_LISTEN, true)
+            if (!isEssentialListening) {
+                // 1st Single Press -> MIC ON (background, do NOT open MainActivity)
+                WakeWordService.pauseForExternalMic(this)
+                setEssentialListening(true)
+                performSingleCrispHaptic()
+                runCatching {
+                    if (::glyphController.isInitialized) glyphController.onListeningStarted()
                 }
-                runCatching { startActivity(launch) }
+                if (Settings.canDrawOverlays(this)) {
+                    JarvisNowBarService.triggerEssentialKeyListen(this)
+                } else {
+                    startBackgroundEssentialListen()
+                }
+            } else {
+                // 2nd Single Press -> MIC OFF (stop immediately, keep app closed)
+                setEssentialListening(false)
+                stopBackgroundEssentialListen()
+                JarvisNowBarService.stopEssentialKeyListen(this)
+                runCatching {
+                    if (::glyphController.isInitialized) glyphController.onIdle()
+                }
+                ArcReactorState.setMode(ReactorMode.IDLE)
+                performSoftDoubleTapHaptic()
             }
         }
     }
 
-    private fun performCrispHaptic() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator?.vibrate(
-                    VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-                v?.vibrate(VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE))
+    private fun openFullJarvisAppFromLongPress() {
+        mainHandler.post {
+            performDoublePulseHaptic()
+            val launch = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
+            runCatching { startActivity(launch) }
+        }
+    }
+
+    /**
+     * Silent background single-shot SpeechRecognizer fallback used only when
+     * SYSTEM_ALERT_WINDOW overlay permission isn't granted, ensuring single press
+     * never launches MainActivity.
+     */
+    private fun startBackgroundEssentialListen() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            setEssentialListening(false)
+            runCatching {
+                Toast.makeText(this, "Speech recognizer unavailable.", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        stopBackgroundEssentialListen()
+        val session = JarvisSession.getInstance(this)
+        val lang = session.uiState.value.selectedLanguage
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.sttLocaleTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang.sttLocaleTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("en-IN", "hi-IN")
+                )
+            }
+        }
+
+        val sr = runCatching {
+            SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        setEssentialListening(true)
+                        session.setListening(true)
+                        ArcReactorState.setMode(ReactorMode.LISTENING)
+                        if (::glyphController.isInitialized) glyphController.onListeningStarted()
+                    }
+
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                    override fun onEndOfSpeech() {
+                        session.setListening(false)
+                    }
+
+                    override fun onError(error: Int) {
+                        stopBackgroundEssentialListen()
+                        setEssentialListening(false)
+                        session.setListening(false)
+                        ArcReactorState.setMode(ReactorMode.IDLE)
+                        if (::glyphController.isInitialized) glyphController.onIdle()
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        stopBackgroundEssentialListen()
+                        setEssentialListening(false)
+                        session.setListening(false)
+                        val candidates = results
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.map { it.trim() }
+                            ?.filter { it.isNotEmpty() }
+                            .orEmpty()
+                        if (candidates.isNotEmpty()) {
+                            session.submitCommandCandidates(
+                                candidates = candidates,
+                                forceSpeak = true,
+                                onFinished = {
+                                    setEssentialListening(false)
+                                },
+                                onSpeakReply = { reply ->
+                                    speakStudyWarning(reply)
+                                }
+                            )
+                        } else {
+                            ArcReactorState.setMode(ReactorMode.IDLE)
+                            if (::glyphController.isInitialized) glyphController.onIdle()
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()
+                        if (!partial.isNullOrBlank()) {
+                            session.onInputChange(partial)
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+            }
+        }.getOrNull()
+
+        if (sr == null) {
+            setEssentialListening(false)
+            return
+        }
+        bgSpeechRecognizer = sr
+        runCatching { sr.startListening(intent) }.onFailure {
+            stopBackgroundEssentialListen()
+            setEssentialListening(false)
+        }
+    }
+
+    private fun stopBackgroundEssentialListen() {
+        val sr = bgSpeechRecognizer ?: return
+        bgSpeechRecognizer = null
+        runCatching { sr.stopListening() }
+        runCatching { sr.cancel() }
+        runCatching { sr.destroy() }
+        runCatching { JarvisSession.getInstance(this).setListening(false) }
+    }
+
+    private fun performCrispHaptic() = performSingleCrispHaptic()
+
+    private fun performSingleCrispHaptic() {
+        runCatching {
+            val effect = VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE)
+            vibrateEffect(effect)
+        }
+    }
+
+    private fun performSoftDoubleTapHaptic() {
+        runCatching {
+            val timings = longArrayOf(0L, 24L, 55L, 24L)
+            val amps = intArrayOf(0, 120, 0, 90)
+            vibrateEffect(VibrationEffect.createWaveform(timings, amps, -1))
+        }
+    }
+
+    private fun performDoublePulseHaptic() {
+        runCatching {
+            val timings = longArrayOf(0L, 45L, 65L, 60L)
+            val amps = intArrayOf(0, 220, 0, 255)
+            vibrateEffect(VibrationEffect.createWaveform(timings, amps, -1))
+        }
+    }
+
+    private fun vibrateEffect(effect: VibrationEffect) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator?.vibrate(effect)
+        } else {
+            @Suppress("DEPRECATION")
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            v?.vibrate(effect)
         }
     }
 
@@ -316,7 +465,8 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(longPressRunnable)
-        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+        stopBackgroundEssentialListen()
+        setEssentialListening(false)
         serviceScope.cancel()
         runCatching { warningTts?.stop() }
         runCatching { warningTts?.shutdown() }
@@ -888,8 +1038,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         private const val SCREENSHOT_TIMEOUT_MS = 5_000L
         private const val STUDY_BLOCK_COOLDOWN_MS = 2_500L
         private const val STUDY_BLOCK_WARNING = "Distraction blocked, sir. You're in Study Mode."
-        private const val LONG_PRESS_MS = 500L
-        private const val DOUBLE_PRESS_WINDOW_MS = 320L
+        private const val LONG_PRESS_MS = 550L
 
         private val IGNORED_SYSTEM_KEYCODES = setOf(
             KeyEvent.KEYCODE_VOLUME_UP,
@@ -897,6 +1046,18 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             KeyEvent.KEYCODE_POWER,
             KeyEvent.KEYCODE_BACK
         )
+
+        private val _isEssentialListening = MutableStateFlow(false)
+        val isEssentialListeningFlow: StateFlow<Boolean> = _isEssentialListening.asStateFlow()
+
+        @Volatile
+        var isEssentialListening: Boolean = false
+            private set
+
+        fun setEssentialListening(active: Boolean) {
+            isEssentialListening = active
+            _isEssentialListening.value = active
+        }
 
         private val _instance = MutableStateFlow<JarvisAccessibilityService?>(null)
         val instance: StateFlow<JarvisAccessibilityService?> = _instance.asStateFlow()

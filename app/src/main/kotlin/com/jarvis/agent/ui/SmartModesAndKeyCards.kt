@@ -424,30 +424,18 @@ fun EssentialKeyCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = JarvisColors.Background,
+                border = BorderStroke(1.dp, JarvisColors.Border),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                EssentialKeyTriggerMode.entries.forEach { mode ->
-                    val selected = modesState.essentialKeyTriggerMode == mode
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) JarvisColors.AccentMuted else JarvisColors.Background,
-                        border = BorderStroke(1.dp, if (selected) JarvisColors.Accent else JarvisColors.Border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onTriggerModeChange(mode) }
-                    ) {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) JarvisColors.Accent else JarvisColors.TextSecondary,
-                            maxLines = 1,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = "1st Press: Mic ON (background) · 2nd Press: Mic OFF · Hold 550ms: Open JarvisAgent",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.Accent,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
             }
 
             Row(

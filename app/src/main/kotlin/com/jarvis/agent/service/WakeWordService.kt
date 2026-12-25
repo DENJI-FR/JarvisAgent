@@ -174,6 +174,13 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
             ACTION_RESUME_MIC -> {
                 externallyPaused.set(false)
+                val essentialOnly = runCatching {
+                    com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(this).state.value.essentialKeyOnlyMode
+                }.getOrDefault(false)
+                if (essentialOnly) {
+                    stopWakeService()
+                    return START_NOT_STICKY
+                }
                 if (serviceActive.get() && !isCapturingCommand && !isRunningCommand && !isSpeaking) {
                     startWakeLoop()
                 }
@@ -185,7 +192,10 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                 if (serviceActive.get() && text.isNotBlank() && !isRunningCommand && !isCapturingCommand) {
                     stopWakeLoopBlocking()
                     speakAndThen(text) {
-                        if (serviceActive.get() && !externallyPaused.get()) {
+                        val essentialOnly = runCatching {
+                            com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(this).state.value.essentialKeyOnlyMode
+                        }.getOrDefault(false)
+                        if (serviceActive.get() && !externallyPaused.get() && !essentialOnly) {
                             updatePhase(WakeWordPhase.IDLE_OFFLINE)
                             startWakeLoop()
                         }
@@ -195,6 +205,13 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             }
 
             else -> {
+                val essentialOnly = runCatching {
+                    com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(this).state.value.essentialKeyOnlyMode
+                }.getOrDefault(false)
+                if (essentialOnly) {
+                    stopWakeService()
+                    return START_NOT_STICKY
+                }
                 startInForeground(engineStatusText())
                 serviceActive.set(true)
                 externallyPaused.set(false)
@@ -354,7 +371,10 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
     @SuppressLint("MissingPermission")
     private fun startWakeLoop() {
-        if (!serviceActive.get() || externallyPaused.get() || !wakeLoopRunning.compareAndSet(false, true)) {
+        val essentialOnly = runCatching {
+            com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(this).state.value.essentialKeyOnlyMode
+        }.getOrDefault(false)
+        if (essentialOnly || !serviceActive.get() || externallyPaused.get() || !wakeLoopRunning.compareAndSet(false, true)) {
             return
         }
 

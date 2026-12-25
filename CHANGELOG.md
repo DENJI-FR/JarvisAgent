@@ -3,6 +3,13 @@
 All notable changes to **JarvisAgent** are documented here.
 Versioning follows the standing project rule: bump `versionCode` by `+1` and update `versionName` cleanly in `app/build.gradle.kts` (`+0.01` for fixes/tweaks, `+0.10` for major features), keep UI version labels tied to `BuildConfig.VERSION_NAME`, log the summary here, and push to `main` so GitHub Actions publishes `JarvisAgent-v<versionName>.apk`.
 
+## v2.52 (versionCode 212) — 2026-12-25
+- **Essential Key Background Toggle & Long-Press Launch (`JarvisAccessibilityService.kt`, `JarvisNowBarService.kt`):**
+  - **1st Single Press = MIC ON (background):** Keeps the user's current app open (never launches `MainActivity`), starts `SpeechRecognizer` (`en-IN` / `hi-IN` auto-detect), expands the floating **Now Bar** pill (with silent background `SpeechRecognizer` fallback if overlay permission isn't granted), triggers a single crisp haptic pulse + Glyph listening animation, and sets `isEssentialListening = true`.
+  - **2nd Single Press = MIC OFF:** Immediately calls `stopListening()` / `cancel()`, turns off the microphone, collapses/dismisses the Now Bar pill, stops the Glyph animation, triggers a softer double-tap haptic confirmation, and resets `isEssentialListening = false`.
+  - **Long Press (~550ms) = Open Full App:** Cancels on early release; on hold >= 550ms sets `longPressHandled = true` (preventing mic toggle on release), fires a distinct double-pulse haptic, and launches `MainActivity`.
+- **State Sync & Zero Idle Battery (`WakeWordService.kt`):** Synced `isEssentialListening` directly across `SpeechRecognizer` start/stop/error/results/destroy callbacks and guarded `WakeWordService` (`onStartCommand`, `ACTION_RESUME_MIC`, `startWakeLoop`) so continuous wake-word listening stays paused whenever Essential Key Only mode is enabled.
+
 ## v2.51 (versionCode 211) — 2026-12-25
 - **Essential Key `KEYCODE_UNKNOWN (0)` & Raw `scanCode` Fix:** Updated `JarvisAccessibilityService.onKeyEvent()` (plus a `MainActivity.dispatchKeyEvent()` fallback while Detect mode is armed) to accept `KeyEvent.KEYCODE_UNKNOWN (0)` with raw hardware `scanCode`, capture the very first `ACTION_DOWN` press (ignoring only `VOLUME_UP`, `VOLUME_DOWN`, `POWER`, and `BACK`), save both `keyCode` and `scanCode`, and match by `scanCode` even when `keyCode == 0`.
 - **Live Key Event Diagnostics:** Added `lastKeyEventDebug` in `ModeAndKeyPreferences`, Logcat `JarvisKeyDebug` logging, and a live monospace readout right below **Detect Essential Key** showing either `AccessibilityService not connected` or the last received `(source, keyCode, scanCode, action)`.
