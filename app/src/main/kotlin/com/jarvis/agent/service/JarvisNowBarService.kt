@@ -86,6 +86,8 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
 
     private var isExpanded = false
     private var isListeningLocal = false
+    private var autoCollapseAfterReply = false
+    private var launchedByEssentialKey = false
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
@@ -95,10 +97,10 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         session = JarvisSession.getInstance(this)
         voiceSettingsStore = VoiceSettingsStore.getInstance(this)
-        glyphController = GlyphController.getInstance(this).apply { initialize() }
+        glyphController = GlyphController.getInstance(this).apply { runCatching { initialize() } }
         ArcReactorState.loadTheme(this)
         ensureChannel()
-        textToSpeech = TextToSpeech(this, this)
+        textToSpeech = runCatching { TextToSpeech(this, this) }.getOrNull()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,11 +110,26 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                 return START_NOT_STICKY
             }
 
+            ACTION_ESSENTIAL_KEY_LISTEN -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopOverlay()
+                    return START_NOT_STICKY
+                }
+                launchedByEssentialKey = !_isRunning.value
+                autoCollapseAfterReply = true
+                promoteForeground()
+                ensureOverlayAttached()
+                setExpanded(true)
+                mainHandler.postDelayed({ startQuickListen() }, 90L)
+                return START_NOT_STICKY
+            }
+
             ACTION_LISTEN -> {
                 if (!Settings.canDrawOverlays(this)) {
                     stopOverlay()
                     return START_NOT_STICKY
                 }
+                autoCollapseAfterReply = false
                 promoteForeground()
                 ensureOverlayAttached()
                 setExpanded(true)
@@ -125,6 +142,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     stopOverlay()
                     return START_NOT_STICKY
                 }
+                autoCollapseAfterReply = false
                 promoteForeground()
                 ensureOverlayAttached()
                 if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
@@ -146,18 +164,37 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
 
                 override fun onDone(utteranceId: String?) {
                     ArcReactorState.setMode(ReactorMode.IDLE)
+                    glyphController.onIdle()
+                    handleEssentialAutoCollapseIfNeeded()
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     ArcReactorState.setMode(ReactorMode.IDLE)
+                    glyphController.onIdle()
+                    handleEssentialAutoCollapseIfNeeded()
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     ArcReactorState.setMode(ReactorMode.IDLE)
+                    glyphController.onIdle()
+                    handleEssentialAutoCollapseIfNeeded()
                 }
             })
         }
+    }
+
+    private fun handleEssentialAutoCollapseIfNeeded() {
+        if (!autoCollapseAfterReply) return
+        autoCollapseAfterReply = false
+        val shouldDismiss = launchedByEssentialKey
+        launchedByEssentialKey = false
+        mainHandler.postDelayed({
+            setExpanded(false)
+            if (shouldDismiss) {
+                stopOverlay()
+            }
+        }, 650L)
     }
 
     private fun promoteForeground() {
@@ -548,6 +585,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     ArcReactorState.setMode(ReactorMode.IDLE)
                     glyphController.onIdle()
                     WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                    handleEssentialAutoCollapseIfNeeded()
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -564,8 +602,11 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                         session.submitCommandCandidates(
                             candidates = candidates,
                             forceSpeak = true,
-                            onFinished = {
+                            onFinished = { reply ->
                                 WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                                if (reply.isBlank() || !ttsReady) {
+                                    handleEssentialAutoCollapseIfNeeded()
+                                }
                             },
                             onSpeakReply = { reply ->
                                 speakReply(reply)
@@ -575,6 +616,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                         ArcReactorState.setMode(ReactorMode.IDLE)
                         glyphController.onIdle()
                         WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                        handleEssentialAutoCollapseIfNeeded()
                     }
                 }
 
@@ -792,6 +834,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
         private const val ACTION_START = "com.jarvis.agent.action.NOW_BAR_START"
         private const val ACTION_STOP = "com.jarvis.agent.action.NOW_BAR_STOP"
         private const val ACTION_LISTEN = "com.jarvis.agent.action.NOW_BAR_LISTEN"
+        private const val ACTION_ESSENTIAL_KEY_LISTEN = "com.jarvis.agent.action.NOW_BAR_ESSENTIAL_KEY_LISTEN"
         private const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
 
         private val _isRunning = MutableStateFlow(false)
@@ -815,6 +858,14 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
             if (!Settings.canDrawOverlays(context)) return
             val intent = Intent(context, JarvisNowBarService::class.java).apply { action = ACTION_LISTEN }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun triggerEssentialKeyListen(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply {
+                action = ACTION_ESSENTIAL_KEY_LISTEN
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
     }
 }

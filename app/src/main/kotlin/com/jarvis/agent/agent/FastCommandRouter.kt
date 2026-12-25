@@ -290,6 +290,38 @@ class FastCommandRouter(
 
     private fun matchStarkProtocol(lower: String, style: ReplyStyle): FastRouteMatch? {
         val spec = when {
+            EXIT_GAMING_REGEX.matches(lower) -> "exit_gaming_mode" to Triple(
+                listOf(
+                    "Gaming Mode disengaged, sir. Normal audio and alerts are back online.",
+                    "Battle stations powered down, sir. Hope the match went well."
+                ).random(),
+                "Gaming Mode band kar diya, sir. Normal audio aur notifications wapas on hain.",
+                "गेमिंग मोड बंद कर दिया गया है, सर। नॉर्मल ऑडियो वापस चालू है।"
+            )
+            GAMING_MODE_REGEX.matches(lower) -> "gaming_mode" to Triple(
+                listOf(
+                    "Gaming Mode engaged, sir. Alerts silenced, game audio boosted to 85 percent—now try not to blame lag.",
+                    "Battle stations active, sir. DND locked in and Glyph humming. Go carry the lobby."
+                ).random(),
+                "Gaming Mode chalu, sir! Distractions mute, sound boosted—ab bas clutch karna mat bhoolna.",
+                "गेमिंग मोड चालू, सर! अलर्ट्स म्यूट और गेम साउंड बूस्ट हो गया है।"
+            )
+            EXIT_STUDY_REGEX.matches(lower) -> "exit_study_mode" to Triple(
+                listOf(
+                    "Study Mode lifted, sir. Your distractions are free to roam again.",
+                    "Focus Lock offline, sir. DND restored—I do hope some studying happened."
+                ).random(),
+                "Padhai Mode band kar diya, sir. Break le sakte hain!",
+                "स्टडी मोड बंद कर दिया गया है, सर। अब सभी ऐप्स खुले हैं।"
+            )
+            STUDY_MODE_REGEX.matches(lower) -> "study_mode" to Triple(
+                listOf(
+                    "Study Mode locked in, sir. DND is up and distracting apps are strictly off-limits.",
+                    "Focus Lock engaged, sir. YouTube, Instagram, and games are banished until you call me off."
+                ).random(),
+                "Padhai Mode chalu kar diya, sir! DND on hai aur distraction apps block list pe—focus karo!",
+                "स्टडी मोड चालू, सर! DND ऑन है और डिस्ट्रैक्शन ऐप्स ब्लॉक हैं।"
+            )
             HOUSE_PARTY_REGEX.matches(lower) -> "house_party" to Triple(
                 "House Party Protocol engaged, sir. Brightness boosted, volume maxed, and music incoming.",
                 "House Party Protocol shuru, sir! Brightness aur volume full—mahaul garam hone wala hai.",
@@ -1013,6 +1045,19 @@ class FastCommandRouter(
             "^(?:(?:initiate|activate|run|start|execute|deploy)\\s+)?(?:the\\s+)?(?:veronica(?:\\s+protocol)?|emergency\\s+(?:recovery|protocol)|वेरोनिका(?:\\s+प्रोटोकॉल)?)$"
         )
 
+        private val GAMING_MODE_REGEX = Regex(
+            "^(?:(?:start|enable|activate|turn\\s+on|run)\\s+)?(?:the\\s+)?(?:gaming\\s+mode|game\\s+mode(?:\\s+on)?|gaming\\s+start|gaming\\s+(?:chalu|on)(?:\\s+karo)?|गेमिंग\\s+मोड(?:\\s+चालू)?)$"
+        )
+        private val EXIT_GAMING_REGEX = Regex(
+            "^(?:(?:exit|stop|disable|turn\\s+off|end)\\s+)(?:the\\s+)?(?:gaming\\s+mode|game\\s+mode)$|^(?:gaming\\s+mode|game\\s+mode)\\s+(?:off|band(?:\\s+karo)?)$|^(?:stop\\s+gaming|gaming\\s+(?:off|band(?:\\s+karo)?)|गेमिंग\\s+मोड\\s+बंद)$"
+        )
+        private val STUDY_MODE_REGEX = Regex(
+            "^(?:(?:start|enable|activate|turn\\s+on|run)\\s+)?(?:the\\s+)?(?:study\\s+mode(?:\\s+on)?|padhai\\s+mode(?:\\s+on|\\s+chalu(?:\\s+karo)?)?|focus\\s+mode(?:\\s+on)?|focus\\s+lock|स्टडी\\s+मोड|पढ़ाई\\s+मोड)$"
+        )
+        private val EXIT_STUDY_REGEX = Regex(
+            "^(?:(?:exit|stop|disable|turn\\s+off|end)\\s+)(?:the\\s+)?(?:study\\s+mode|padhai\\s+mode|focus\\s+mode|focus\\s+lock)$|^(?:study\\s+mode\\s+(?:off|band(?:\\s+karo)?)|padhai\\s+(?:band(?:\\s+karo)?|mode\\s+(?:off|band))|focus\\s+mode\\s+off|स्टडी\\s+मोड\\s+बंद)$"
+        )
+
         private val RESERVED_OPEN_TARGETS = setOf(
             "notifications", "notification", "quick settings", "power menu",
             "recent apps", "recents", "app switcher", "private dns", "dns",
@@ -1026,7 +1071,9 @@ class FastCommandRouter(
             "private dns settings", "glyph", "glyph light", "glyph lights",
             "back light", "glyph torch", "lockdown", "lock screen", "lock phone",
             "turn off screen", "screen band karo", "aliases", "house party",
-            "clean slate", "barn door", "veronica", "scanner", "नोटिफिकेशन", "बैटरी", "लॉकडाउन"
+            "clean slate", "barn door", "veronica", "gaming mode", "game mode",
+            "study mode", "padhai mode", "focus mode", "focus lock", "scanner",
+            "नोटिफिकेशन", "बैटरी", "लॉकडाउन", "गेमिंग मोड", "स्टडी मोड"
         )
     }
 }

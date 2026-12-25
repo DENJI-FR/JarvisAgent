@@ -396,10 +396,51 @@ class ShizukuManager private constructor(context: Context) {
         }
     }
 
+    /**
+     * Disables Nothing Essential Space & Recorder for the current user via Shizuku so the
+     * single-press Essential Key can be used cleanly by JarvisAgent (reversible anytime).
+     */
+    suspend fun freeEssentialKey(): Pair<Boolean, String> {
+        val spaceOut = executeShell("pm disable-user --user 0 $NOTHING_ESSENTIAL_SPACE_PKG")
+        if (spaceOut.startsWith("ERROR")) {
+            return false to spaceOut
+        }
+        val recOut = executeShell("pm disable-user --user 0 $NOTHING_ESSENTIAL_RECORDER_PKG")
+        val combined = buildString {
+            append("Essential Space disabled")
+            if (!recOut.startsWith("ERROR")) {
+                append(" · Essential Recorder disabled")
+            } else if (!recOut.contains("Unknown package", ignoreCase = true)) {
+                append(" (Recorder note: ${recOut.take(80)})")
+            }
+        }
+        return true to combined
+    }
+
+    /**
+     * Re-enables Nothing Essential Space & Recorder packages disabled by [freeEssentialKey].
+     */
+    suspend fun restoreEssentialSpace(): Pair<Boolean, String> {
+        val spaceOut = executeShell("pm enable $NOTHING_ESSENTIAL_SPACE_PKG")
+        if (spaceOut.startsWith("ERROR")) {
+            return false to spaceOut
+        }
+        val recOut = executeShell("pm enable $NOTHING_ESSENTIAL_RECORDER_PKG")
+        val combined = buildString {
+            append("Essential Space restored")
+            if (!recOut.startsWith("ERROR")) {
+                append(" · Essential Recorder restored")
+            }
+        }
+        return true to combined
+    }
+
     companion object {
         const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
         const val SHIZUKU_START_COMMAND =
             "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"
+        const val NOTHING_ESSENTIAL_SPACE_PKG = "com.nothing.ntessentialspace"
+        const val NOTHING_ESSENTIAL_RECORDER_PKG = "com.nothing.ntessentialrecorder"
 
         private const val REQUEST_CODE_SHIZUKU = 4041
         private const val BIND_TIMEOUT_MS = 3_000L

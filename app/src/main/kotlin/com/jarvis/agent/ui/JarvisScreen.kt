@@ -110,8 +110,10 @@ import com.jarvis.agent.agent.WakeWordPhase
 import com.jarvis.agent.ai.AiMatrix
 import com.jarvis.agent.data.AppFontFamily
 import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.EssentialKeyTriggerMode
 import com.jarvis.agent.data.GlyphVibe
 import com.jarvis.agent.data.MicSensitivity
+import com.jarvis.agent.data.ModesAndKeyState
 import com.jarvis.agent.glyph.GlyphStatus
 import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.AppEncryptionState
@@ -149,6 +151,8 @@ fun JarvisRootShell(
     state: JarvisUiState,
     activeMatrix: AiMatrix,
     encryptionState: AppEncryptionState,
+    modesState: ModesAndKeyState,
+    essentialShizukuNote: String,
     customization: CustomizationState,
     voiceLockState: VoiceLockState,
     voiceSettings: VoiceSettings,
@@ -177,6 +181,17 @@ fun JarvisRootShell(
     onEncryptionToggle: (Boolean) -> Unit,
     onBlockScreenshotsToggle: (Boolean) -> Unit,
     onWipeEncryptedHistory: () -> Unit,
+    onAddBlockedPackage: (String) -> Unit,
+    onRemoveBlockedPackage: (String) -> Unit,
+    onResetBlockedPackages: () -> Unit,
+    onEssentialKeyEnabledToggle: (Boolean) -> Unit,
+    onEssentialKeyOnlyToggle: (Boolean) -> Unit,
+    onEssentialKeyTriggerModeChange: (EssentialKeyTriggerMode) -> Unit,
+    onDetectEssentialKeyClick: () -> Unit,
+    onCancelDetectEssentialKeyClick: () -> Unit,
+    onClearDetectedEssentialKey: () -> Unit,
+    onFreeEssentialKeyClick: () -> Unit,
+    onRestoreEssentialSpaceClick: () -> Unit,
     onSelectMatrix: (AiMatrix) -> Unit,
     onCustomAccentChange: (Long?) -> Unit,
     onDynamicColorToggle: (Boolean) -> Unit,
@@ -304,6 +319,9 @@ fun JarvisRootShell(
                 AppTab.VOICE_HUD -> VoiceHudScreen(
                     activeMatrix = activeMatrix,
                     encryptionState = encryptionState,
+                    modesState = modesState,
+                    shizukuReady = shizukuRunning && shizukuAuthorized && shizukuBound,
+                    essentialShizukuNote = essentialShizukuNote,
                     customization = customization,
                     voiceSettings = voiceSettings,
                     activeVoiceLabel = activeVoiceLabel,
@@ -325,6 +343,17 @@ fun JarvisRootShell(
                     onEncryptionToggle = onEncryptionToggle,
                     onBlockScreenshotsToggle = onBlockScreenshotsToggle,
                     onWipeEncryptedHistory = onWipeEncryptedHistory,
+                    onAddBlockedPackage = onAddBlockedPackage,
+                    onRemoveBlockedPackage = onRemoveBlockedPackage,
+                    onResetBlockedPackages = onResetBlockedPackages,
+                    onEssentialKeyEnabledToggle = onEssentialKeyEnabledToggle,
+                    onEssentialKeyOnlyToggle = onEssentialKeyOnlyToggle,
+                    onEssentialKeyTriggerModeChange = onEssentialKeyTriggerModeChange,
+                    onDetectEssentialKeyClick = onDetectEssentialKeyClick,
+                    onCancelDetectEssentialKeyClick = onCancelDetectEssentialKeyClick,
+                    onClearDetectedEssentialKey = onClearDetectedEssentialKey,
+                    onFreeEssentialKeyClick = onFreeEssentialKeyClick,
+                    onRestoreEssentialSpaceClick = onRestoreEssentialSpaceClick,
                     onSelectMatrix = onSelectMatrix,
                     onCustomAccentChange = onCustomAccentChange,
                     onDynamicColorToggle = onDynamicColorToggle,

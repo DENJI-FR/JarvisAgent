@@ -173,6 +173,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setContent {
             val activeMatrix by viewModel.activeMatrix.collectAsStateWithLifecycle()
             val encryptionState by viewModel.encryptionState.collectAsStateWithLifecycle()
+            val modesState by viewModel.modesState.collectAsStateWithLifecycle()
+            val essentialShizukuNote by viewModel.essentialShizukuNote.collectAsStateWithLifecycle()
             val customization by viewModel.customization.collectAsStateWithLifecycle()
 
             // Dynamically apply/clear FLAG_SECURE so chats & commands stay hidden in Recents/screenshots when enabled.
@@ -399,6 +401,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             state = state,
                             activeMatrix = activeMatrix,
                             encryptionState = encryptionState,
+                            modesState = modesState,
+                            essentialShizukuNote = essentialShizukuNote,
                             customization = customization,
                             voiceLockState = voiceLockState,
                             voiceSettings = voiceSettings,
@@ -430,6 +434,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 stopSpeaking()
                                 viewModel.wipeEncryptedHistory()
                             },
+                            onAddBlockedPackage = viewModel::addStudyBlockedPackage,
+                            onRemoveBlockedPackage = viewModel::removeStudyBlockedPackage,
+                            onResetBlockedPackages = viewModel::resetStudyBlockedPackages,
+                            onEssentialKeyEnabledToggle = viewModel::setEssentialKeyEnabled,
+                            onEssentialKeyOnlyToggle = viewModel::setEssentialKeyOnlyMode,
+                            onEssentialKeyTriggerModeChange = viewModel::setEssentialKeyTriggerMode,
+                            onDetectEssentialKeyClick = viewModel::startDetectingEssentialKey,
+                            onCancelDetectEssentialKeyClick = viewModel::cancelDetectingEssentialKey,
+                            onClearDetectedEssentialKey = viewModel::clearDetectedEssentialKey,
+                            onFreeEssentialKeyClick = viewModel::freeEssentialKeyViaShizuku,
+                            onRestoreEssentialSpaceClick = viewModel::restoreEssentialSpaceViaShizuku,
                             onSelectMatrix = { chosen ->
                                 viewModel.selectMatrix(chosen)
                                 refreshVoiceMetadata()
@@ -701,6 +716,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (!enable) {
             WakeWordService.stop(this)
             return
+        }
+        if (viewModel.modesState.value.essentialKeyOnlyMode) {
+            viewModel.setEssentialKeyOnlyMode(false)
         }
         stopVoiceCapture()
         stopSpeaking()

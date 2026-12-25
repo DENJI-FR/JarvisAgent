@@ -1,9 +1,11 @@
 package com.jarvis.agent.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Point
@@ -12,16 +14,32 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.Display
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Toast
+import com.jarvis.agent.MainActivity
+import com.jarvis.agent.agent.VoiceSettingsStore
+import com.jarvis.agent.data.EssentialKeyTriggerMode
+import com.jarvis.agent.data.ModeAndKeyPreferences
+import com.jarvis.agent.glyph.GlyphController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -39,9 +57,31 @@ data class ScreenElement(
     val boundsCenterY: Int
 )
 
-class JarvisAccessibilityService : AccessibilityService() {
+class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private lateinit var modePrefs: ModeAndKeyPreferences
+    private lateinit var glyphController: GlyphController
+    private var warningTts: TextToSpeech? = null
+    private var warningTtsReady = false
+
+    private var lastBlockedPkg: String = ""
+    private var lastBlockedAtMs: Long = 0L
+
+    // Essential Key gesture state machine
+    private var keyDownTimeMs: Long = 0L
+    private var longPressFired: Boolean = false
+    private var lastTapUpTimeMs: Long = 0L
+    private var justCapturedDetectKey: Boolean = false
+    private val longPressRunnable = Runnable {
+        longPressFired = true
+        fireEssentialKeyTrigger()
+    }
+    private val pendingSingleTapRunnable = Runnable {
+        fireEssentialKeyTrigger()
+    }
 
     @Volatile
     var lastPackageName: String = ""
@@ -54,6 +94,22 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         _instance.value = this
+        modePrefs = ModeAndKeyPreferences.getInstance(this)
+        glyphController = GlyphController.getInstance(this).apply { runCatching { initialize() } }
+        serviceScope.launch { runCatching { modePrefs.initialize() } }
+        warningTts = runCatching { TextToSpeech(this, this) }.getOrNull()
+
+        runCatching {
+            val info = serviceInfo
+            if (info != null) {
+                info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+                serviceInfo = info
+            }
+        }
+    }
+
+    override fun onInit(status: Int) {
+        warningTtsReady = status == TextToSpeech.SUCCESS
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -63,7 +119,12 @@ class JarvisAccessibilityService : AccessibilityService() {
             lastPackageName = pkg
         }
         when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastEventTimeMs = System.currentTimeMillis()
+                if (!pkg.isNullOrBlank()) {
+                    enforceStudyModeIfNeeded(pkg)
+                }
+            }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -72,16 +133,182 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun enforceStudyModeIfNeeded(rawPkg: String) {
+        if (!::modePrefs.isInitialized) return
+        val state = modePrefs.state.value
+        if (!state.studyModeActive) return
+
+        val pkg = rawPkg.lowercase()
+        if (pkg == packageName.lowercase() || pkg == "com.android.systemui" || pkg == "com.android.settings") {
+            return
+        }
+        if (state.studyBlockedPackages.none { it.equals(pkg, ignoreCase = true) }) {
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (pkg == lastBlockedPkg && now - lastBlockedAtMs < STUDY_BLOCK_COOLDOWN_MS) {
+            return
+        }
+        lastBlockedPkg = pkg
+        lastBlockedAtMs = now
+
+        mainHandler.post {
+            runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }
+            runCatching {
+                Toast.makeText(this, STUDY_BLOCK_WARNING, Toast.LENGTH_SHORT).show()
+            }
+            runCatching {
+                if (::glyphController.isInitialized) glyphController.onActionCompleted(success = false)
+            }
+            speakStudyWarning(STUDY_BLOCK_WARNING)
+        }
+    }
+
+    private fun speakStudyWarning(message: String) {
+        if (WakeWordService.isServiceRunning) {
+            runCatching { WakeWordService.speakText(this, message) }
+            return
+        }
+        val tts = warningTts ?: return
+        if (!warningTtsReady) return
+        runCatching {
+            VoiceSettingsStore.getInstance(this).applyToTts(tts, message, com.jarvis.agent.agent.AppLanguage.AUTO_HINGLISH)
+            tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, "jarvis-study-block")
+        }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (!::modePrefs.isInitialized) return super.onKeyEvent(event)
+        val state = modePrefs.state.value
+
+        // Never intercept standard system hardware buttons so users can't lock themselves out.
+        if (IGNORED_SYSTEM_KEYCODES.contains(event.keyCode)) {
+            return super.onKeyEvent(event)
+        }
+
+        // 1. Live "Detect Essential Key" capture mode
+        if (state.detectingEssentialKey) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                justCapturedDetectKey = true
+                modePrefs.saveDetectedEssentialKey(event.keyCode, event.scanCode)
+                performCrispHaptic()
+                mainHandler.post {
+                    runCatching {
+                        Toast.makeText(
+                            this,
+                            "Essential Key saved (code=${event.keyCode}, scan=${event.scanCode})",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_UP && justCapturedDetectKey) {
+                justCapturedDetectKey = false
+                return true
+            }
+            return true
+        }
+
+        if (!state.essentialKeyEnabled || !state.hasDetectedKey) {
+            return super.onKeyEvent(event)
+        }
+
+        // Match exact captured scanCode (preferred when OS emits KEYCODE_UNKNOWN) or exact keyCode.
+        val matchesSavedKey = if (state.essentialKeyScanCode > 0 && event.scanCode > 0) {
+            event.scanCode == state.essentialKeyScanCode
+        } else {
+            state.essentialKeyCode != KeyEvent.KEYCODE_UNKNOWN && event.keyCode == state.essentialKeyCode
+        }
+        if (!matchesSavedKey) return super.onKeyEvent(event)
+
+        when (state.essentialKeyTriggerMode) {
+            EssentialKeyTriggerMode.SINGLE_PRESS -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    fireEssentialKeyTrigger()
+                }
+                return true
+            }
+
+            EssentialKeyTriggerMode.LONG_PRESS -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    longPressFired = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    mainHandler.postDelayed(longPressRunnable, LONG_PRESS_MS)
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                }
+                return true
+            }
+
+            EssentialKeyTriggerMode.DOUBLE_PRESS -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    keyDownTimeMs = System.currentTimeMillis()
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTapUpTimeMs <= DOUBLE_PRESS_WINDOW_MS) {
+                        lastTapUpTimeMs = 0L
+                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                        fireEssentialKeyTrigger()
+                    } else {
+                        lastTapUpTimeMs = now
+                    }
+                }
+                return true
+            }
+        }
+    }
+
+    private fun fireEssentialKeyTrigger() {
+        mainHandler.post {
+            performCrispHaptic()
+            runCatching {
+                if (::glyphController.isInitialized) glyphController.onListeningStarted()
+            }
+            if (Settings.canDrawOverlays(this)) {
+                JarvisNowBarService.triggerEssentialKeyListen(this)
+            } else {
+                val launch = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_AUTO_LISTEN, true)
+                }
+                runCatching { startActivity(launch) }
+            }
+        }
+    }
+
+    private fun performCrispHaptic() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(
+                    VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                v?.vibrate(VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        }
+    }
+
     override fun onInterrupt() {
         // No ongoing speech/feedback queue to interrupt.
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    override fun onUnbind(intent: Intent?): Boolean {
         _instance.compareAndSet(this, null)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(longPressRunnable)
+        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+        serviceScope.cancel()
+        runCatching { warningTts?.stop() }
+        runCatching { warningTts?.shutdown() }
+        warningTts = null
         _instance.compareAndSet(this, null)
         super.onDestroy()
     }
@@ -647,6 +874,20 @@ class JarvisAccessibilityService : AccessibilityService() {
         private const val SCROLL_DURATION_MS = 260L
         private const val GESTURE_TIMEOUT_MS = 2_000L
         private const val SCREENSHOT_TIMEOUT_MS = 5_000L
+        private const val STUDY_BLOCK_COOLDOWN_MS = 2_500L
+        private const val STUDY_BLOCK_WARNING = "Distraction blocked, sir. You're in Study Mode."
+        private const val LONG_PRESS_MS = 500L
+        private const val DOUBLE_PRESS_WINDOW_MS = 320L
+
+        private val IGNORED_SYSTEM_KEYCODES = setOf(
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_VOLUME_MUTE,
+            KeyEvent.KEYCODE_POWER,
+            KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_HOME,
+            KeyEvent.KEYCODE_APP_SWITCH
+        )
 
         private val _instance = MutableStateFlow<JarvisAccessibilityService?>(null)
         val instance: StateFlow<JarvisAccessibilityService?> = _instance.asStateFlow()

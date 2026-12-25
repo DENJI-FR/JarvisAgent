@@ -600,7 +600,7 @@ class GeminiAgentClient(
             appendLine("NEVER output bracketed tool names like [global_action: ...] in your text response. Always invoke the actual declared function tool.")
             appendLine("Never claim Shizuku is offline or refuse a task because of earlier chat history. Always call the appropriate live Android API tool first, and only use Shizuku when a tool specifically requires elevated shell access.")
             appendLine("Always prefer direct open_settings_page intents over scrolling through the Settings app with Accessibility.")
-            appendLine("Use execute_stark_protocol for House Party Protocol, Clean Slate Protocol, Barn Door Protocol, and Veronica.")
+            appendLine("Use execute_stark_protocol for House Party Protocol, Clean Slate Protocol, Barn Door Protocol, Veronica, Gaming Mode (gaming_mode / exit_gaming_mode), and Study Mode / Focus Lock (study_mode / exit_study_mode).")
             appendLine("Prefer native Android API tools (execute_stark_protocol, count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app, read_notifications, reply_notification, capture_and_analyze_screen, set_glyph_light, set_glyph_pattern, show_battery_on_glyph) over run_shell_command.")
             appendLine("When the user asks 'what is on my screen?', 'read this image', or about visual content currently displayed, call capture_and_analyze_screen.")
             appendLine("Use read_notifications to check recent messages/notifications and reply_notification to reply hands-free via RemoteInput.")
@@ -1117,16 +1117,20 @@ class GeminiAgentClient(
                 add(
                     declareFunction(
                         name = "execute_stark_protocol",
-                        description = "Run a Mark-Series Stark Protocol: house_party (max brightness/volume, music app, Glyph light show), clean_slate (Wi-Fi/BT off, min brightness, Glyph off, lock screen), barn_door (stop mic, mute audio, DND, silent reply), or veronica (battery check, Glyph SOS, dim, emergency SMS draft).",
+                        description = "Run a Stark Protocol or smart mode: house_party (max brightness/volume, music app, Glyph light show), clean_slate (Wi-Fi/BT off, min brightness, Glyph off, lock screen), barn_door (stop mic, mute audio, DND, silent reply), veronica (battery check, Glyph SOS, dim, emergency SMS draft), gaming_mode (DND on, mute calls/alerts, boost game audio 85%, Glyph pulse), exit_gaming_mode (restore DND/volumes), study_mode (DND on & Focus Lock blocking distracting apps), or exit_study_mode (stop Focus Lock and restore DND).",
                         properties = buildJsonObject {
                             putJsonObject("protocol") {
                                 put("type", "STRING")
-                                put("description", "Protocol code name.")
+                                put("description", "Protocol or smart mode ID.")
                                 putJsonArray("enum") {
                                     add(JsonPrimitive("house_party"))
                                     add(JsonPrimitive("clean_slate"))
                                     add(JsonPrimitive("barn_door"))
                                     add(JsonPrimitive("veronica"))
+                                    add(JsonPrimitive("gaming_mode"))
+                                    add(JsonPrimitive("exit_gaming_mode"))
+                                    add(JsonPrimitive("study_mode"))
+                                    add(JsonPrimitive("exit_study_mode"))
                                 }
                             }
                         },

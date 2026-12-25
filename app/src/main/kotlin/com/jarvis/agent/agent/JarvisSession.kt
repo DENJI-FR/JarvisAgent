@@ -140,6 +140,7 @@ class JarvisSession private constructor(context: Context) {
             runCatching { aliasStore.initialize() }
             runCatching { matrixManager.initialize() }
             runCatching { themePreferences.initialize() }
+            runCatching { com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(appContext).initialize() }
             runCatching { agentClient.prewarmConnection() }
         }
     }

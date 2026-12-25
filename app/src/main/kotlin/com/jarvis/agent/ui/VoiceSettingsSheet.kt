@@ -86,8 +86,10 @@ import com.jarvis.agent.agent.VoiceSettingsStore
 import com.jarvis.agent.ai.AiMatrix
 import com.jarvis.agent.data.AppFontFamily
 import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.EssentialKeyTriggerMode
 import com.jarvis.agent.data.GlyphVibe
 import com.jarvis.agent.data.MicSensitivity
+import com.jarvis.agent.data.ModesAndKeyState
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.glyph.GlyphStatus
 import com.jarvis.agent.protocols.StarkProtocol
@@ -107,7 +109,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * HUD Tab: App Encryption & Privacy, AI Matrix Switcher, Material 3 Customize Look (Color Wheel & Fonts),
+ * HUD Tab: App Encryption & Privacy, Smart Modes (Gaming / Study Focus), Nothing Phone (3a)
+ * Essential Key Trigger, AI Matrix Switcher, Material 3 Customize Look (Color Wheel & Fonts),
  * Mark-Series Suit Protocols, Diagnostic Scan HUD, Arc Reactor Chat Background,
  * Mic & Battery Care, Now Bar Pill, Notification Reader, Custom Aliases, OTA Updater,
  * Toggleable Lively Glyph Animations, and Voice Choice selector.
@@ -116,6 +119,9 @@ import kotlin.math.sin
 fun VoiceHudScreen(
     activeMatrix: AiMatrix,
     encryptionState: AppEncryptionState,
+    modesState: ModesAndKeyState,
+    shizukuReady: Boolean,
+    essentialShizukuNote: String,
     customization: CustomizationState,
     voiceSettings: VoiceSettings,
     activeVoiceLabel: String,
@@ -137,6 +143,17 @@ fun VoiceHudScreen(
     onEncryptionToggle: (Boolean) -> Unit,
     onBlockScreenshotsToggle: (Boolean) -> Unit,
     onWipeEncryptedHistory: () -> Unit,
+    onAddBlockedPackage: (String) -> Unit,
+    onRemoveBlockedPackage: (String) -> Unit,
+    onResetBlockedPackages: () -> Unit,
+    onEssentialKeyEnabledToggle: (Boolean) -> Unit,
+    onEssentialKeyOnlyToggle: (Boolean) -> Unit,
+    onEssentialKeyTriggerModeChange: (EssentialKeyTriggerMode) -> Unit,
+    onDetectEssentialKeyClick: () -> Unit,
+    onCancelDetectEssentialKeyClick: () -> Unit,
+    onClearDetectedEssentialKey: () -> Unit,
+    onFreeEssentialKeyClick: () -> Unit,
+    onRestoreEssentialSpaceClick: () -> Unit,
     onSelectMatrix: (AiMatrix) -> Unit,
     onCustomAccentChange: (Long?) -> Unit,
     onDynamicColorToggle: (Boolean) -> Unit,
@@ -183,6 +200,28 @@ fun VoiceHudScreen(
             onEncryptionToggle = onEncryptionToggle,
             onBlockScreenshotsToggle = onBlockScreenshotsToggle,
             onWipeHistory = onWipeEncryptedHistory
+        )
+
+        SmartModesCard(
+            modesState = modesState,
+            onTriggerProtocol = onTriggerProtocol,
+            onAddBlockedPackage = onAddBlockedPackage,
+            onRemoveBlockedPackage = onRemoveBlockedPackage,
+            onResetBlockedPackages = onResetBlockedPackages
+        )
+
+        EssentialKeyCard(
+            modesState = modesState,
+            shizukuReady = shizukuReady,
+            essentialShizukuNote = essentialShizukuNote,
+            onEnabledToggle = onEssentialKeyEnabledToggle,
+            onOnlyModeToggle = onEssentialKeyOnlyToggle,
+            onTriggerModeChange = onEssentialKeyTriggerModeChange,
+            onDetectClick = onDetectEssentialKeyClick,
+            onCancelDetectClick = onCancelDetectEssentialKeyClick,
+            onClearDetectedKey = onClearDetectedEssentialKey,
+            onFreeEssentialKeyClick = onFreeEssentialKeyClick,
+            onRestoreEssentialSpaceClick = onRestoreEssentialSpaceClick
         )
 
         AiMatrixSwitcherCard(

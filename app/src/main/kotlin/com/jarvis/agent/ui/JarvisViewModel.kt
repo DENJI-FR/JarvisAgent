@@ -11,8 +11,11 @@ import com.jarvis.agent.agent.JarvisUiState
 import com.jarvis.agent.ai.AiMatrix
 import com.jarvis.agent.data.AppFontFamily
 import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.EssentialKeyTriggerMode
 import com.jarvis.agent.data.GlyphVibe
 import com.jarvis.agent.data.MicSensitivity
+import com.jarvis.agent.data.ModeAndKeyPreferences
+import com.jarvis.agent.data.ModesAndKeyState
 import com.jarvis.agent.data.ThemePreferences
 import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.ApiKeyManager
@@ -21,6 +24,8 @@ import com.jarvis.agent.security.AppEncryptionState
 import com.jarvis.agent.security.VerificationOutcome
 import com.jarvis.agent.security.VoiceLockState
 import com.jarvis.agent.security.VoiceVerifier
+import com.jarvis.agent.service.ShizukuManager
+import com.jarvis.agent.service.WakeWordService
 import com.jarvis.agent.updater.AppUpdater
 import com.jarvis.agent.updater.ReleaseInfo
 import com.jarvis.agent.updater.UpdateStatus
@@ -32,17 +37,21 @@ import kotlinx.coroutines.launch
 
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val appContext = application.applicationContext
     private val session = JarvisSession.getInstance(application)
     private val voiceVerifier = VoiceVerifier.getInstance(application)
     private val apiKeyManager = ApiKeyManager.getInstance(application)
     private val aliasStore = CommandAliasStore.getInstance(application)
     private val appUpdater = AppUpdater.getInstance(application)
     private val themePreferences = ThemePreferences.getInstance(application)
+    private val modeAndKeyPrefs = ModeAndKeyPreferences.getInstance(application)
+    private val shizukuManager = ShizukuManager.getInstance(application)
 
     val uiState: StateFlow<JarvisUiState> = session.uiState
     val activeMatrix: StateFlow<AiMatrix> = session.activeMatrix
     val encryptionState: StateFlow<AppEncryptionState> = session.encryptionState
     val customization: StateFlow<CustomizationState> = themePreferences.state
+    val modesState: StateFlow<ModesAndKeyState> = modeAndKeyPrefs.state
     val openScanEvents: SharedFlow<Unit> = session.openScanEvents
     val voiceLockState: StateFlow<VoiceLockState> = voiceVerifier.state
     val apiKeyState: StateFlow<ApiKeyState> = apiKeyManager.state
@@ -50,11 +59,45 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val updateStatus: StateFlow<UpdateStatus> = appUpdater.status
     val silentUpdateCheck: StateFlow<Boolean> = appUpdater.silentCheckOnLaunch
 
+    private val _essentialShizukuNote = MutableStateFlow("")
+    val essentialShizukuNote: StateFlow<String> = _essentialShizukuNote.asStateFlow()
+
     private val _apiKeyValidating = MutableStateFlow(false)
     val apiKeyValidating: StateFlow<Boolean> = _apiKeyValidating.asStateFlow()
 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
+
+    fun addStudyBlockedPackage(pkg: String) = modeAndKeyPrefs.addBlockedPackage(pkg)
+    fun removeStudyBlockedPackage(pkg: String) = modeAndKeyPrefs.removeBlockedPackage(pkg)
+    fun resetStudyBlockedPackages() = modeAndKeyPrefs.resetBlockedPackages()
+    fun setEssentialKeyEnabled(enabled: Boolean) = modeAndKeyPrefs.setEssentialKeyEnabled(enabled)
+    fun setEssentialKeyOnlyMode(onlyMode: Boolean) {
+        modeAndKeyPrefs.setEssentialKeyOnlyMode(onlyMode)
+        if (onlyMode) {
+            WakeWordService.stop(appContext)
+        }
+    }
+    fun setEssentialKeyTriggerMode(mode: EssentialKeyTriggerMode) = modeAndKeyPrefs.setEssentialKeyTriggerMode(mode)
+    fun startDetectingEssentialKey() = modeAndKeyPrefs.startDetectingEssentialKey()
+    fun cancelDetectingEssentialKey() = modeAndKeyPrefs.cancelDetectingEssentialKey()
+    fun clearDetectedEssentialKey() = modeAndKeyPrefs.clearDetectedEssentialKey()
+
+    fun freeEssentialKeyViaShizuku() {
+        viewModelScope.launch {
+            _essentialShizukuNote.value = "Running pm disable-user via Shizuku…"
+            val (_, msg) = shizukuManager.freeEssentialKey()
+            _essentialShizukuNote.value = msg
+        }
+    }
+
+    fun restoreEssentialSpaceViaShizuku() {
+        viewModelScope.launch {
+            _essentialShizukuNote.value = "Running pm enable via Shizuku…"
+            val (_, msg) = shizukuManager.restoreEssentialSpace()
+            _essentialShizukuNote.value = msg
+        }
+    }
 
     fun setEncryptionEnabled(enabled: Boolean) = session.setEncryptionEnabled(enabled)
     fun setBlockScreenshots(enabled: Boolean) = session.setBlockScreenshots(enabled)
