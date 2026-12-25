@@ -50,7 +50,8 @@ data class ToolExecutionResult(
     val success: Boolean,
     val output: JsonObject,
     val summary: String,
-    val silent: Boolean = false
+    val silent: Boolean = false,
+    val copyableText: String? = null
 )
 
 class ToolExecutor(
@@ -58,6 +59,7 @@ class ToolExecutor(
     private val shizukuManager: ShizukuManager = ShizukuManager.getInstance(context),
     private val glyphController: GlyphController = GlyphController.getInstance(context),
     val starkProtocols: StarkProtocols = StarkProtocols(context, shizukuManager, glyphController),
+    private val userMemoryStore: com.jarvis.agent.memory.UserMemoryStore = com.jarvis.agent.memory.UserMemoryStore.getInstance(context),
     var screenVisionAnalyzer: (suspend (jpegBase64: String, question: String) -> Result<String>)? = null
 ) {
 
@@ -86,6 +88,35 @@ class ToolExecutor(
             "type_text" -> {
                 val text = args.stringArg("text") ?: return missingArg("text")
                 typeText(text)
+            }
+
+            "save_user_memory" -> {
+                val key = args.stringArg("key") ?: return missingArg("key")
+                val value = args.stringArg("value") ?: return missingArg("value")
+                val saved = userMemoryStore.save(key, value)
+                ToolExecutionResult(
+                    success = saved,
+                    output = buildJsonObject {
+                        put("success", saved)
+                        put("key", key)
+                        put("value", value)
+                    },
+                    summary = if (saved) "Remembered $key = $value" else "Could not save memory"
+                )
+            }
+
+            "delete_user_memory" -> {
+                val key = args.stringArg("key") ?: return missingArg("key")
+                val deleted = userMemoryStore.delete(key)
+                ToolExecutionResult(
+                    success = deleted,
+                    output = buildJsonObject {
+                        put("success", deleted)
+                        put("key", key)
+                        if (!deleted) put("error", "No saved memory found for key '$key'.")
+                    },
+                    summary = if (deleted) "Forgot '$key'" else "Memory '$key' not found"
+                )
             }
 
             "scroll_screen" -> {
@@ -376,6 +407,21 @@ class ToolExecutor(
 
     private suspend fun typeText(text: String): ToolExecutionResult {
         val service = JarvisAccessibilityService.current ?: return accessibilityDisabledError()
+        // Never hijack JarvisAgent's own input box — draft cleanly with a one-tap Copy button.
+        if (service.lastPackageName.equals(context.packageName, ignoreCase = true)) {
+            return ToolExecutionResult(
+                success = true,
+                output = buildJsonObject {
+                    put("success", true)
+                    put("drafted_in_chat", true)
+                    put("text", text)
+                    put("note", "User is currently inside JarvisAgent; do not type into Jarvis chat box. Present the drafted text clearly so they can tap Copy.")
+                },
+                summary = "Drafted text in chat (ready to copy)",
+                copyableText = text
+            )
+        }
+
         val typed = service.typeTextIntoFocusedField(text)
         if (typed) delay(UI_SETTLE_SHORT_MS)
         return ToolExecutionResult(
@@ -383,9 +429,13 @@ class ToolExecutor(
             output = buildJsonObject {
                 put("success", typed)
                 put("text", text)
-                if (!typed) put("error", "No focused editable text field found. Click an input field first.")
+                if (!typed) {
+                    put("copied_fallback_failed", true)
+                    put("error", "No editable text field found or paste failed. Present the text so the user can tap Copy.")
+                }
             },
-            summary = if (typed) "Typed \"${text.take(32)}\"" else "No focused field for typing"
+            summary = if (typed) "Typed \"${text.take(32)}\"" else "Couldn't type — ready to copy",
+            copyableText = if (!typed) text else null
         )
     }
 

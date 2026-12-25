@@ -65,6 +65,7 @@ import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.security.CrashLogger
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ArcReactorWallpaperService
+import com.jarvis.agent.service.EssentialVoiceController
 import com.jarvis.agent.service.JarvisAccessibilityService
 import com.jarvis.agent.service.JarvisNotificationListener
 import com.jarvis.agent.service.JarvisNowBarService
@@ -93,6 +94,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady: Boolean = false
+    private val stopMainTtsCallback: () -> Unit = {
+        runCatching { textToSpeech?.stop() }
+        ArcReactorState.setMode(ReactorMode.IDLE)
+        runCatching { if (::glyphController.isInitialized) glyphController.onIdle() }
+    }
     private var pendingMicAction: PendingMicAction = PendingMicAction.NONE
     private var permissionsRevision = mutableIntStateOf(0)
     private var availableVoicesState = mutableStateOf<List<VoiceOption>>(emptyList())
@@ -160,6 +166,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         runCatching { ArcReactorState.loadTheme(this) }
         runCatching { JarvisSession.getInstance(this).prewarm() }
         textToSpeech = runCatching { TextToSpeech(this, this) }.getOrNull()
+        EssentialVoiceController.registerTtsStopper(stopMainTtsCallback)
 
         if (runCatching { viewModel.silentUpdateCheck.value }.getOrDefault(false)) {
             runCatching { viewModel.checkForUpdates(silent = true) }
@@ -402,6 +409,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             activeMatrix = activeMatrix,
                             encryptionState = encryptionState,
                             modesState = modesState,
+                            userMemories = viewModel.userMemories.collectAsStateWithLifecycle().value,
                             essentialShizukuNote = essentialShizukuNote,
                             customization = customization,
                             voiceLockState = voiceLockState,
@@ -428,6 +436,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shizukuAuthorized = shizukuAuthorized,
                             shizukuBound = shizukuBound,
                             shizukuInstalled = shizukuInstalled,
+                            onDeleteMemory = viewModel::deleteUserMemory,
+                            onClearAllMemories = viewModel::clearAllUserMemories,
+                            onVoiceBargeInToggle = viewModel::setVoiceBargeInEnabled,
                             onEncryptionToggle = viewModel::setEncryptionEnabled,
                             onBlockScreenshotsToggle = viewModel::setBlockScreenshots,
                             onWipeEncryptedHistory = {
@@ -701,19 +712,34 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             ttsReady = true
             textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
+                    EssentialVoiceController.isSpeaking.value = true
                     ArcReactorState.setMode(ReactorMode.SPEAKING)
+                    val bargeInOn = viewModel.modesState.value.voiceBargeInEnabled
+                    EssentialVoiceController.startBargeInMonitor(this@MainActivity, bargeInOn) {
+                        glyphController.onIdle()
+                        if (hasMicPermission()) {
+                            WakeWordService.pauseForExternalMic(this@MainActivity)
+                            beginVoiceCapture()
+                        }
+                    }
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    EssentialVoiceController.stopBargeInMonitor()
+                    EssentialVoiceController.isSpeaking.value = false
                     ArcReactorState.setMode(ReactorMode.IDLE)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
+                    EssentialVoiceController.stopBargeInMonitor()
+                    EssentialVoiceController.isSpeaking.value = false
                     ArcReactorState.setMode(ReactorMode.IDLE)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
+                    EssentialVoiceController.stopBargeInMonitor()
+                    EssentialVoiceController.isSpeaking.value = false
                     ArcReactorState.setMode(ReactorMode.IDLE)
                 }
             })
@@ -986,6 +1012,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun stopSpeaking() {
+        EssentialVoiceController.stopBargeInMonitor()
+        EssentialVoiceController.isSpeaking.value = false
         textToSpeech?.stop()
         ArcReactorState.setMode(ReactorMode.IDLE)
         glyphController.onIdle()
@@ -1002,6 +1030,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         releasePushToTalkRecognizer()
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(voiceListener)
+            EssentialVoiceController.registerActiveRecognizer(this)
         }
 
         val language = viewModel.uiState.value.selectedLanguage
@@ -1022,6 +1051,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        EssentialVoiceController.isListening.value = true
         viewModel.setListening(true)
         ArcReactorState.setMode(ReactorMode.LISTENING)
         glyphController.onListeningStarted()
@@ -1031,6 +1061,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun stopVoiceCapture() {
         if (viewModel.uiState.value.isListening || speechRecognizer != null) {
             releasePushToTalkRecognizer()
+            EssentialVoiceController.isListening.value = false
             viewModel.setListening(false)
             ArcReactorState.setMode(ReactorMode.IDLE)
             glyphController.onIdle()
@@ -1040,7 +1071,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private fun releasePushToTalkRecognizer() {
         val sr = speechRecognizer ?: return
         speechRecognizer = null
+        EssentialVoiceController.clearActiveRecognizer(sr)
         try {
+            sr.stopListening()
             sr.cancel()
             sr.destroy()
         } catch (_: Throwable) {
@@ -1057,6 +1090,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private val voiceListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
+            EssentialVoiceController.isListening.value = true
             viewModel.setListening(true)
             ArcReactorState.setMode(ReactorMode.LISTENING)
             glyphController.onListeningStarted()
@@ -1067,11 +1101,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
+            EssentialVoiceController.isListening.value = false
             viewModel.setListening(false)
         }
 
         override fun onError(error: Int) {
             releasePushToTalkRecognizer()
+            EssentialVoiceController.isListening.value = false
             viewModel.setListening(false)
             ArcReactorState.setMode(ReactorMode.IDLE)
             glyphController.onIdle()
@@ -1092,6 +1128,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         override fun onResults(results: Bundle?) {
             releasePushToTalkRecognizer()
+            EssentialVoiceController.isListening.value = false
             viewModel.setListening(false)
             val candidates = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -1120,6 +1157,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        EssentialVoiceController.stopBargeInMonitor()
+        EssentialVoiceController.unregisterTtsStopper(stopMainTtsCallback)
+        EssentialVoiceController.isSpeaking.value = false
+        EssentialVoiceController.isListening.value = false
         releasePushToTalkRecognizer()
         textToSpeech?.stop()
         textToSpeech?.shutdown()

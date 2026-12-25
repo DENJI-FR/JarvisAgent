@@ -50,6 +50,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<JarvisUiState> = session.uiState
     val activeMatrix: StateFlow<AiMatrix> = session.activeMatrix
     val encryptionState: StateFlow<AppEncryptionState> = session.encryptionState
+    val userMemories: StateFlow<Map<String, String>> = session.userMemories
     val customization: StateFlow<CustomizationState> = themePreferences.state
     val modesState: StateFlow<ModesAndKeyState> = modeAndKeyPrefs.state
     val openScanEvents: SharedFlow<Unit> = session.openScanEvents
@@ -68,6 +69,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
 
+    fun deleteUserMemory(key: String) = session.deleteUserMemory(key)
+    fun clearAllUserMemories() = session.clearAllUserMemories()
+    fun setVoiceBargeInEnabled(enabled: Boolean) = modeAndKeyPrefs.setVoiceBargeInEnabled(enabled)
     fun addStudyBlockedPackage(pkg: String) = modeAndKeyPrefs.addBlockedPackage(pkg)
     fun removeStudyBlockedPackage(pkg: String) = modeAndKeyPrefs.removeBlockedPackage(pkg)
     fun resetStudyBlockedPackages() = modeAndKeyPrefs.resetBlockedPackages()

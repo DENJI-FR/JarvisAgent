@@ -38,7 +38,8 @@ sealed interface ChatEntry {
         val text: String,
         val toolCalls: List<ToolCallRecord> = emptyList(),
         val isError: Boolean = false,
-        val needsApiKeyAction: Boolean = false
+        val needsApiKeyAction: Boolean = false,
+        val copyableText: String? = null
     ) : ChatEntry
 }
 
@@ -79,20 +80,27 @@ class JarvisSession private constructor(context: Context) {
     private val apiKeyManager = ApiKeyManager.getInstance(appContext)
     private val encryptedChatStore = EncryptedChatStore.getInstance(appContext)
     private val aliasStore = CommandAliasStore.getInstance(appContext)
+    private val userMemoryStore = com.jarvis.agent.memory.UserMemoryStore.getInstance(appContext)
     private val matrixManager = AiMatrixManager.getInstance(appContext)
     private val themePreferences = ThemePreferences.getInstance(appContext)
     private val voiceSettingsStore = VoiceSettingsStore.getInstance(appContext)
     private val glyphController = GlyphController.getInstance(appContext)
-    private val toolExecutor = ToolExecutor(appContext, glyphController = glyphController)
+    private val toolExecutor = ToolExecutor(
+        appContext,
+        glyphController = glyphController,
+        userMemoryStore = userMemoryStore
+    )
     private val fastRouter = FastCommandRouter(toolExecutor, aliasStore = aliasStore)
     private val agentClient = GeminiAgentClient(
         apiKeyProvider = apiKeyManager::getApiKey,
         toolExecutor = toolExecutor,
-        matrixProvider = { matrixManager.activeMatrix.value }
+        matrixProvider = { matrixManager.activeMatrix.value },
+        memoryProvider = userMemoryStore::formatForSystemPrompt
     )
 
     val activeMatrix: StateFlow<AiMatrix> = matrixManager.activeMatrix
     val encryptionState: StateFlow<AppEncryptionState> = encryptedChatStore.state
+    val userMemories: StateFlow<Map<String, String>> = userMemoryStore.memories
 
     private val _openScanEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val openScanEvents: SharedFlow<Unit> = _openScanEvents.asSharedFlow()
@@ -138,12 +146,16 @@ class JarvisSession private constructor(context: Context) {
                 _uiState.update { it.copy(entries = restored) }
             }
             runCatching { aliasStore.initialize() }
+            runCatching { userMemoryStore.initialize() }
             runCatching { matrixManager.initialize() }
             runCatching { themePreferences.initialize() }
             runCatching { com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(appContext).initialize() }
             runCatching { agentClient.prewarmConnection() }
         }
     }
+
+    fun deleteUserMemory(key: String) = userMemoryStore.deleteAsync(key)
+    fun clearAllUserMemories() = userMemoryStore.clearAllAsync()
 
     fun setEncryptionEnabled(enabled: Boolean) {
         scope.launch {
@@ -402,19 +414,20 @@ class JarvisSession private constructor(context: Context) {
                 }
             )
 
-            _uiState.update { current ->
-                current.copy(
-                    entries = current.entries + ChatEntry.Assistant(
-                        text = result.reply,
-                        toolCalls = result.toolCalls,
-                        isError = result.error != null,
-                        needsApiKeyAction = result.authError
-                    ),
-                    isRunning = false,
-                    statusLine = "",
-                    liveToolCalls = emptyList()
-                )
-            }
+                _uiState.update { current ->
+                    current.copy(
+                        entries = current.entries + ChatEntry.Assistant(
+                            text = result.reply,
+                            toolCalls = result.toolCalls,
+                            isError = result.error != null,
+                            needsApiKeyAction = result.authError,
+                            copyableText = result.copyableText
+                        ),
+                        isRunning = false,
+                        statusLine = "",
+                        liveToolCalls = emptyList()
+                    )
+                }
             persistEntriesAsync()
 
             if (!result.silent && (forceSpeak || _uiState.value.ttsEnabled) && result.reply.isNotBlank()) {

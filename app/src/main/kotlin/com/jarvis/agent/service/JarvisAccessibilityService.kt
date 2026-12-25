@@ -91,6 +91,10 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     var lastEventTimeMs: Long = 0L
         private set
 
+    private val stopWarningTtsCallback: () -> Unit = {
+        runCatching { warningTts?.stop() }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         _instance.value = this
@@ -98,6 +102,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         glyphController = GlyphController.getInstance(this).apply { runCatching { initialize() } }
         serviceScope.launch { runCatching { modePrefs.initialize() } }
         warningTts = runCatching { TextToSpeech(this, this) }.getOrNull()
+        EssentialVoiceController.registerTtsStopper(stopWarningTtsCallback)
 
         runCatching {
             val info = serviceInfo
@@ -110,6 +115,42 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
     override fun onInit(status: Int) {
         warningTtsReady = status == TextToSpeech.SUCCESS
+        if (warningTtsReady) {
+            warningTts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    EssentialVoiceController.isSpeaking.value = true
+                    ArcReactorState.setMode(ReactorMode.SPEAKING)
+                    if (::glyphController.isInitialized) glyphController.onSpeakingStarted()
+                    val bargeInOn = ::modePrefs.isInitialized && modePrefs.state.value.voiceBargeInEnabled
+                    EssentialVoiceController.startBargeInMonitor(this@JarvisAccessibilityService, bargeInOn) {
+                        if (::glyphController.isInitialized) glyphController.onIdle()
+                        startEssentialListenFromBargeIn()
+                    }
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    EssentialVoiceController.stopBargeInMonitor()
+                    EssentialVoiceController.isSpeaking.value = false
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                    if (::glyphController.isInitialized) glyphController.onIdle()
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    EssentialVoiceController.stopBargeInMonitor()
+                    EssentialVoiceController.isSpeaking.value = false
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                    if (::glyphController.isInitialized) glyphController.onIdle()
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    EssentialVoiceController.stopBargeInMonitor()
+                    EssentialVoiceController.isSpeaking.value = false
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                    if (::glyphController.isInitialized) glyphController.onIdle()
+                }
+            })
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -173,8 +214,10 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         val tts = warningTts ?: return
         if (!warningTtsReady) return
         runCatching {
-            VoiceSettingsStore.getInstance(this).applyToTts(tts, message, com.jarvis.agent.agent.AppLanguage.AUTO_HINGLISH)
-            tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, "jarvis-study-block")
+            val clean = message.replace(Regex("[*_`#]+"), "").trim()
+            if (clean.isEmpty()) return
+            VoiceSettingsStore.getInstance(this).applyToTts(tts, clean, com.jarvis.agent.agent.AppLanguage.AUTO_HINGLISH)
+            tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "jarvis-a11y-speech")
         }
     }
 
@@ -262,9 +305,22 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
     private fun toggleEssentialKeyMicInBackground() {
         mainHandler.post {
-            if (!isEssentialListening) {
+            if (!EssentialVoiceController.tryAcquireToggleDebounce(250L)) {
+                return@post
+            }
+            if (EssentialVoiceController.isSpeaking.value) {
+                // Barge-in while Jarvis is speaking: stop TTS and immediately switch to listening.
+                EssentialVoiceController.stopAllSpeaking()
+                runCatching {
+                    if (::glyphController.isInitialized) glyphController.onIdle()
+                }
+                startEssentialListenFromBargeIn()
+                return@post
+            }
+            if (!EssentialVoiceController.isListening.value) {
                 // 1st Single Press -> MIC ON (background, do NOT open MainActivity)
                 WakeWordService.pauseForExternalMic(this)
+                EssentialVoiceController.isListening.value = true
                 setEssentialListening(true)
                 performSingleCrispHaptic()
                 runCatching {
@@ -276,15 +332,33 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                     startBackgroundEssentialListen()
                 }
             } else {
-                // 2nd Single Press -> MIC OFF (stop immediately, keep app closed)
-                setEssentialListening(false)
+                // 2nd Single Press -> MIC OFF (force stop immediately, keep app closed)
+                EssentialVoiceController.forceStopListening()
                 stopBackgroundEssentialListen()
                 JarvisNowBarService.stopEssentialKeyListen(this)
+                setEssentialListening(false)
                 runCatching {
                     if (::glyphController.isInitialized) glyphController.onIdle()
                 }
                 ArcReactorState.setMode(ReactorMode.IDLE)
                 performSoftDoubleTapHaptic()
+            }
+        }
+    }
+
+    private fun startEssentialListenFromBargeIn() {
+        mainHandler.post {
+            WakeWordService.pauseForExternalMic(this)
+            EssentialVoiceController.isListening.value = true
+            setEssentialListening(true)
+            performSingleCrispHaptic()
+            runCatching {
+                if (::glyphController.isInitialized) glyphController.onListeningStarted()
+            }
+            if (Settings.canDrawOverlays(this)) {
+                JarvisNowBarService.triggerEssentialKeyListen(this)
+            } else {
+                startBackgroundEssentialListen()
             }
         }
     }
@@ -306,6 +380,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
      */
     private fun startBackgroundEssentialListen() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            EssentialVoiceController.isListening.value = false
             setEssentialListening(false)
             runCatching {
                 Toast.makeText(this, "Speech recognizer unavailable.", Toast.LENGTH_SHORT).show()
@@ -336,6 +411,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
+                        EssentialVoiceController.isListening.value = true
                         setEssentialListening(true)
                         session.setListening(true)
                         ArcReactorState.setMode(ReactorMode.LISTENING)
@@ -347,11 +423,14 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                     override fun onEndOfSpeech() {
+                        EssentialVoiceController.isListening.value = false
+                        setEssentialListening(false)
                         session.setListening(false)
                     }
 
                     override fun onError(error: Int) {
                         stopBackgroundEssentialListen()
+                        EssentialVoiceController.isListening.value = false
                         setEssentialListening(false)
                         session.setListening(false)
                         ArcReactorState.setMode(ReactorMode.IDLE)
@@ -360,6 +439,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
                     override fun onResults(results: Bundle?) {
                         stopBackgroundEssentialListen()
+                        EssentialVoiceController.isListening.value = false
                         setEssentialListening(false)
                         session.setListening(false)
                         val candidates = results
@@ -372,6 +452,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                                 candidates = candidates,
                                 forceSpeak = true,
                                 onFinished = {
+                                    EssentialVoiceController.isListening.value = false
                                     setEssentialListening(false)
                                 },
                                 onSpeakReply = { reply ->
@@ -399,12 +480,15 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         }.getOrNull()
 
         if (sr == null) {
+            EssentialVoiceController.isListening.value = false
             setEssentialListening(false)
             return
         }
         bgSpeechRecognizer = sr
+        EssentialVoiceController.registerActiveRecognizer(sr)
         runCatching { sr.startListening(intent) }.onFailure {
             stopBackgroundEssentialListen()
+            EssentialVoiceController.isListening.value = false
             setEssentialListening(false)
         }
     }
@@ -412,6 +496,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     private fun stopBackgroundEssentialListen() {
         val sr = bgSpeechRecognizer ?: return
         bgSpeechRecognizer = null
+        EssentialVoiceController.clearActiveRecognizer(sr)
         runCatching { sr.stopListening() }
         runCatching { sr.cancel() }
         runCatching { sr.destroy() }
@@ -465,7 +550,11 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(longPressRunnable)
+        EssentialVoiceController.stopBargeInMonitor()
+        EssentialVoiceController.unregisterTtsStopper(stopWarningTtsCallback)
+        EssentialVoiceController.isSpeaking.value = false
         stopBackgroundEssentialListen()
+        EssentialVoiceController.isListening.value = false
         setEssentialListening(false)
         serviceScope.cancel()
         runCatching { warningTts?.stop() }
@@ -573,8 +662,9 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     }
 
     /**
-     * Sets text on the currently focused editable field using ACTION_SET_TEXT.
-     * Falls back to the sole visible editable node if focus was lost.
+     * Injects [text] into the focused editable field (or automatically locates the first visible
+     * editable / EditText node including WebViews, clicks/focuses it, and tries ACTION_SET_TEXT).
+     * If ACTION_SET_TEXT fails, falls back to copying to ClipboardManager and calling ACTION_PASTE.
      */
     fun typeTextIntoFocusedField(text: String): Boolean {
         val root = getActiveRootNode() ?: return false
@@ -585,13 +675,40 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         } ?: return false
 
         return try {
+            // Ensure focus before injecting (crucial for WebViews and unfocused inputs).
+            if (!target.isFocused) {
+                runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            }
+
             val args = Bundle().apply {
                 putCharSequence(
                     AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
                     text
                 )
             }
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            val setOk = runCatching {
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }.getOrDefault(false)
+            if (setOk) return true
+
+            // Clipboard + ACTION_PASTE fallback for WebViews / custom editors that reject ACTION_SET_TEXT.
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            if (clipboard != null) {
+                runCatching {
+                    val clip = android.content.ClipData.newPlainText("Jarvis Text", text)
+                    clipboard.setPrimaryClip(clip)
+                }
+                if (!target.isFocused) {
+                    runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                    runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+                }
+                val pasted = runCatching {
+                    target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                }.getOrDefault(false)
+                if (pasted) return true
+            }
+            false
         } finally {
             safeRecycle(target)
         }
@@ -928,10 +1045,16 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         return null
     }
 
+    private fun isEditableCandidate(node: AccessibilityNodeInfo): Boolean {
+        if (node.isEditable) return true
+        val cls = node.className?.toString().orEmpty()
+        return cls == "android.widget.EditText" || cls.endsWith(".EditText")
+    }
+
     private fun findEditableTarget(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val inputFocused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (inputFocused != null) {
-            if (inputFocused.isEditable) return inputFocused
+            if (isEditableCandidate(inputFocused)) return inputFocused
             safeRecycle(inputFocused)
         }
 
@@ -940,7 +1063,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > MAX_TRAVERSAL_DEPTH || focusedEditable != null) return
-            if (node.isVisibleToUser && node.isEditable) {
+            if (node.isVisibleToUser && isEditableCandidate(node)) {
                 if (node.isFocused || node.isAccessibilityFocused) {
                     focusedEditable = AccessibilityNodeInfo.obtain(node)
                     return
@@ -966,12 +1089,13 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             return chosen
         }
 
-        return if (editableNodes.size == 1) {
-            val sole = editableNodes.first()
-            sole.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            sole
+        return if (editableNodes.isNotEmpty()) {
+            val first = editableNodes.first()
+            editableNodes.drop(1).forEach(::safeRecycle)
+            runCatching { first.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+            runCatching { first.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            first
         } else {
-            editableNodes.forEach(::safeRecycle)
             null
         }
     }

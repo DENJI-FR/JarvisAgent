@@ -120,8 +120,10 @@ fun VoiceHudScreen(
     activeMatrix: AiMatrix,
     encryptionState: AppEncryptionState,
     modesState: ModesAndKeyState,
+    userMemories: Map<String, String>,
     accessibilityConnected: Boolean,
     shizukuReady: Boolean,
+    shizukuInstalled: Boolean,
     essentialShizukuNote: String,
     customization: CustomizationState,
     voiceSettings: VoiceSettings,
@@ -141,6 +143,10 @@ fun VoiceHudScreen(
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
     glyphNote: String,
+    onDeleteMemory: (String) -> Unit,
+    onClearAllMemories: () -> Unit,
+    onVoiceBargeInToggle: (Boolean) -> Unit,
+    onOpenShizukuApp: () -> Unit,
     onEncryptionToggle: (Boolean) -> Unit,
     onBlockScreenshotsToggle: (Boolean) -> Unit,
     onWipeEncryptedHistory: () -> Unit,
@@ -195,6 +201,24 @@ fun VoiceHudScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        JarvisMemoryCard(
+            memories = userMemories,
+            onDeleteMemory = onDeleteMemory,
+            onClearAll = onClearAllMemories
+        )
+
+        VoiceBargeInCard(
+            enabled = modesState.voiceBargeInEnabled,
+            onToggle = onVoiceBargeInToggle
+        )
+
+        if (!shizukuReady) {
+            ShizukuSetupHelperCard(
+                shizukuInstalled = shizukuInstalled,
+                onOpenShizukuApp = onOpenShizukuApp
+            )
+        }
+
         AppEncryptionCard(
             encryptionState = encryptionState,
             aliasCount = customAliases.size,

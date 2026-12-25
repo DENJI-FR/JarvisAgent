@@ -3,6 +3,24 @@
 All notable changes to **JarvisAgent** are documented here.
 Versioning follows the standing project rule: bump `versionCode` by `+1` and update `versionName` cleanly in `app/build.gradle.kts` (`+0.01` for fixes/tweaks, `+0.10` for major features), keep UI version labels tied to `BuildConfig.VERSION_NAME`, log the summary here, and push to `main` so GitHub Actions publishes `JarvisAgent-v<versionName>.apk`.
 
+## v2.53 (versionCode 213) — 2026-12-25
+- **Persistent Personalization Memory (`UserMemoryStore.kt`, `GeminiAgentClient.kt`, `ToolExecutor.kt`):**
+  - Local on-device Jetpack DataStore (`jarvis_user_memory`, excluded from backups and completely empty by default so builds stay public-ready).
+  - Added `save_user_memory(key, value)` and `delete_user_memory(key)` Gemini tools, injected dynamically into the system prompt on every request (`[KNOWN FACTS ABOUT THE USER]: ...`).
+  - Added the **Jarvis Memory** card in the **HUD** tab with per-item delete (trash) icon and **Clear All**.
+- **Voice Barge-In / Interrupt While Speaking (`EssentialVoiceController.kt`, `MainActivity.kt`, `JarvisNowBarService.kt`, `WakeWordService.kt`):**
+  - Interrupt Jarvis mid-sentence via the **Essential Key**, tapping the **Now Bar pill**, or speaking loudly enough (lightweight energy-gated monitor activated only when a wired/Bluetooth headset is connected or hardware `AcousticEchoCanceler` is available).
+  - Immediately stops all TTS engines, halts the speaking Glyph animation, and switches straight into `SpeechRecognizer` (`en-IN` / `hi-IN`).
+  - Added a DataStore-persisted **Voice Barge-In (Interrupt)** toggle in the **HUD** tab.
+- **Essential Key 2nd-Press Mic-Stop Fix (`EssentialVoiceController.kt`, `JarvisAccessibilityService.kt`, `JarvisNowBarService.kt`):**
+  - Consolidated listening & speaking flags and the active `SpeechRecognizer` handle into a single shared `EssentialVoiceController` (`MutableStateFlow<Boolean>`) across all services and `MainActivity`.
+  - Added a `250ms` toggle debounce on single-press `ACTION_UP`, Main-thread forced teardown (`stopListening()` / `cancel()` / `destroy()`), and consistent reset on `onEndOfSpeech`, `onError`, and `onResults`.
+- **Built-In Shizuku Setup Helper (`ShizukuManager.kt`, `MemoryBargeInAndShizukuCards.kt`, `JarvisScreen.kt`):**
+  - Added copyable **Command Prompt** (`adb shell sh ...`) and **Windows PowerShell** (`.\adb shell sh ...` inside `platform-tools`) commands, a newer Android/Shizuku note advising users to copy their own `libshizuku.so` path instead of hardcoding any device hash, and verification instructions (`shizuku_starter exit with 0` → **"Shizuku is running"**) in both the Shizuku setup dialog and the **HUD** tab when Shizuku is offline.
+- **Upgraded `type_text` Tool (`JarvisAccessibilityService.kt`, `ToolExecutor.kt`, `JarvisScreen.kt`):**
+  - Automatically finds focused input OR the first visible editable / `EditText` node (including WebViews), clicks/focuses it before `ACTION_SET_TEXT`, and falls back to `ClipboardManager` + `ACTION_PASTE` if `ACTION_SET_TEXT` fails.
+  - Self-protection when JarvisAgent is the foreground app: avoids typing into Jarvis's own chat box and returns the drafted text with a one-tap **Copy** pill button directly on the assistant chat bubble.
+
 ## v2.52 (versionCode 212) — 2026-12-25
 - **Essential Key Background Toggle & Long-Press Launch (`JarvisAccessibilityService.kt`, `JarvisNowBarService.kt`):**
   - **1st Single Press = MIC ON (background):** Keeps the user's current app open (never launches `MainActivity`), starts `SpeechRecognizer` (`en-IN` / `hi-IN` auto-detect), expands the floating **Now Bar** pill (with silent background `SpeechRecognizer` fallback if overlay permission isn't granted), triggers a single crisp haptic pulse + Glyph listening animation, and sets `isEssentialListening = true`.

@@ -55,7 +55,8 @@ data class ModesAndKeyState(
     val essentialKeyTriggerMode: EssentialKeyTriggerMode = EssentialKeyTriggerMode.SINGLE_PRESS,
     val detectingEssentialKey: Boolean = false,
     val essentialKeyNote: String = "",
-    val lastKeyEventDebug: String = ""
+    val lastKeyEventDebug: String = "",
+    val voiceBargeInEnabled: Boolean = true
 ) {
     val hasDetectedKey: Boolean
         get() = essentialKeyScanCode > 0 ||
@@ -110,7 +111,8 @@ class ModeAndKeyPreferences private constructor(context: Context) {
                 essentialKeyOnlyMode = prefs[KEY_ESSENTIAL_ONLY] ?: false,
                 essentialKeyCode = prefs[KEY_ESSENTIAL_KEY_CODE] ?: KeyEvent.KEYCODE_UNKNOWN,
                 essentialKeyScanCode = prefs[KEY_ESSENTIAL_SCAN_CODE] ?: 0,
-                essentialKeyTriggerMode = EssentialKeyTriggerMode.fromId(prefs[KEY_ESSENTIAL_TRIGGER_MODE])
+                essentialKeyTriggerMode = EssentialKeyTriggerMode.fromId(prefs[KEY_ESSENTIAL_TRIGGER_MODE]),
+                voiceBargeInEnabled = prefs[KEY_VOICE_BARGE_IN] ?: true
             )
         } catch (_: Throwable) {
             _state.value = _state.value.copy(loaded = true)
@@ -297,6 +299,17 @@ class ModeAndKeyPreferences private constructor(context: Context) {
         }
     }
 
+    fun setVoiceBargeInEnabled(enabled: Boolean) {
+        _state.value = _state.value.copy(voiceBargeInEnabled = enabled)
+        scope.launch {
+            runCatching {
+                appContext.modesAndKeyDataStore.edit { prefs ->
+                    prefs[KEY_VOICE_BARGE_IN] = enabled
+                }
+            }
+        }
+    }
+
     companion object {
         val DEFAULT_STUDY_BLOCKED_PACKAGES: List<String> = listOf(
             "com.google.android.youtube",
@@ -343,6 +356,7 @@ class ModeAndKeyPreferences private constructor(context: Context) {
         private val KEY_ESSENTIAL_KEY_CODE = intPreferencesKey("essential_key_code")
         private val KEY_ESSENTIAL_SCAN_CODE = intPreferencesKey("essential_key_scan_code")
         private val KEY_ESSENTIAL_TRIGGER_MODE = stringPreferencesKey("essential_key_trigger_mode")
+        private val KEY_VOICE_BARGE_IN = booleanPreferencesKey("voice_barge_in_enabled")
 
         @Volatile
         private var instance: ModeAndKeyPreferences? = null

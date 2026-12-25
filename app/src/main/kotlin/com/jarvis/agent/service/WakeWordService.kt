@@ -155,7 +155,13 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         }
 
         textToSpeech = runCatching { TextToSpeech(this, this) }.getOrNull()
+        EssentialVoiceController.registerTtsStopper(stopWakeTtsCallback)
         initPorcupineIfConfigured()
+    }
+
+    private val stopWakeTtsCallback: () -> Unit = {
+        runCatching { textToSpeech?.stop() }
+        mainHandler.post { handleSpeechFinished() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -235,7 +241,23 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                 textToSpeech?.setSpeechRate(TTS_SPEECH_RATE)
             }
             textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
+                override fun onStart(utteranceId: String?) {
+                    EssentialVoiceController.isSpeaking.value = true
+                    val bargeInOn = runCatching {
+                        com.jarvis.agent.data.ModeAndKeyPreferences
+                            .getInstance(this@WakeWordService).state.value.voiceBargeInEnabled
+                    }.getOrDefault(false)
+                    EssentialVoiceController.startBargeInMonitor(this@WakeWordService, bargeInOn) {
+                        cancelTtsWatchdog()
+                        isSpeaking = false
+                        pendingAfterSpeak = null
+                        glyphController.onIdle()
+                        if (serviceActive.get() && !externallyPaused.get()) {
+                            acquireWorkWakeLock()
+                            startSingleShotCommandRecognizer()
+                        }
+                    }
+                }
 
                 override fun onDone(utteranceId: String?) {
                     mainHandler.post { handleSpeechFinished() }
@@ -663,22 +685,28 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         }
 
         isCapturingCommand = true
+        EssentialVoiceController.isListening.value = true
         updatePhase(WakeWordPhase.CAPTURING_COMMAND)
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(commandListener)
+            EssentialVoiceController.registerActiveRecognizer(this)
             startListening(intent)
         }
     }
 
     private fun releaseCommandRecognizer() {
         isCapturingCommand = false
+        val sr = speechRecognizer
+        speechRecognizer = null
+        EssentialVoiceController.clearActiveRecognizer(sr)
         try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
+            sr?.stopListening()
+            sr?.cancel()
+            sr?.destroy()
         } catch (_: Throwable) {
             // Safe to ignore on teardown.
         }
-        speechRecognizer = null
+        EssentialVoiceController.isListening.value = false
     }
 
     private fun executeCapturedCommand(candidates: List<String>) {
@@ -731,6 +759,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         )
 
         isSpeaking = true
+        EssentialVoiceController.isSpeaking.value = true
         pendingAfterSpeak = onDone
         updatePhase(WakeWordPhase.SPEAKING)
 
@@ -748,6 +777,8 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
     private fun handleSpeechFinished() {
         cancelTtsWatchdog()
+        EssentialVoiceController.stopBargeInMonitor()
+        EssentialVoiceController.isSpeaking.value = false
         if (!isSpeaking) return
         isSpeaking = false
         val callback = pendingAfterSpeak
@@ -793,6 +824,8 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         isServiceRunning = false
         pendingAfterSpeak = null
         isSpeaking = false
+        EssentialVoiceController.stopBargeInMonitor()
+        EssentialVoiceController.isSpeaking.value = false
         isRunningCommand = false
         cancelTtsWatchdog()
         stopWakeLoopBlocking()
@@ -808,6 +841,9 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         serviceActive.set(false)
         isServiceRunning = false
         cancelTtsWatchdog()
+        EssentialVoiceController.stopBargeInMonitor()
+        EssentialVoiceController.unregisterTtsStopper(stopWakeTtsCallback)
+        EssentialVoiceController.isSpeaking.value = false
         stopWakeLoopBlocking()
         releaseCommandRecognizer()
         if (systemReceiversRegistered) {
@@ -835,11 +871,15 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     }
 
     private val commandListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) = Unit
+        override fun onReadyForSpeech(params: Bundle?) {
+            EssentialVoiceController.isListening.value = true
+        }
         override fun onBeginningOfSpeech() = Unit
         override fun onRmsChanged(rmsdB: Float) = Unit
         override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() = Unit
+        override fun onEndOfSpeech() {
+            EssentialVoiceController.isListening.value = false
+        }
 
         override fun onError(error: Int) {
             releaseCommandRecognizer()

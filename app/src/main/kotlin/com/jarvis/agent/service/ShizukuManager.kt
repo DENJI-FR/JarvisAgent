@@ -439,6 +439,8 @@ class ShizukuManager private constructor(context: Context) {
         const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
         const val SHIZUKU_START_COMMAND =
             "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"
+        const val SHIZUKU_POWERSHELL_COMMAND =
+            ".\\adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"
         const val NOTHING_ESSENTIAL_SPACE_PKG = "com.nothing.ntessentialspace"
         const val NOTHING_ESSENTIAL_RECORDER_PKG = "com.nothing.ntessentialrecorder"
 

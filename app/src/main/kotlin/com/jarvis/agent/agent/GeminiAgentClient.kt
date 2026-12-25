@@ -44,13 +44,15 @@ data class AgentRunResult(
     val toolCalls: List<ToolCallRecord>,
     val error: String? = null,
     val authError: Boolean = false,
-    val silent: Boolean = false
+    val silent: Boolean = false,
+    val copyableText: String? = null
 )
 
 class GeminiAgentClient(
     private val apiKeyProvider: suspend () -> String?,
     private val toolExecutor: ToolExecutor,
     private val matrixProvider: () -> AiMatrix = { AiMatrix.JARVIS },
+    private val memoryProvider: () -> String = { "" },
     private val model: String = DEFAULT_MODEL,
     private val maxSteps: Int = MAX_STEPS
 ) {
@@ -182,6 +184,7 @@ class GeminiAgentClient(
         val turnContents = mutableListOf<JsonObject>()
         val executedTools = mutableListOf<ToolCallRecord>()
         var anySilentTool = false
+        var latestCopyableText: String? = null
 
         turnContents.add(
             buildJsonObject {
@@ -252,7 +255,8 @@ class GeminiAgentClient(
                 return AgentRunResult(
                     reply = reply,
                     toolCalls = executedTools,
-                    silent = anySilentTool
+                    silent = anySilentTool,
+                    copyableText = latestCopyableText
                 )
             }
 
@@ -268,6 +272,9 @@ class GeminiAgentClient(
                     onStatusUpdate("Running $callName…")
                     val result = toolExecutor.execute(callName, args)
                     if (result.silent) anySilentTool = true
+                    if (!result.copyableText.isNullOrBlank()) {
+                        latestCopyableText = result.copyableText
+                    }
 
                     val record = ToolCallRecord(
                         name = callName,
@@ -609,6 +616,11 @@ class GeminiAgentClient(
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
             appendLine("Use global_action LOCK_SCREEN for 'lockdown/lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
             appendLine("Be honest if a standard permission (like Contacts) or Accessibility is not enabled yet and point the user to the Setup button.")
+            appendLine("Memory rule: Whenever the user shares personal info, name, nickname, preferences, parked location, favorite game, city, or asks you to remember something, call save_user_memory(key, value). Call delete_user_memory(key) when asked to forget something.")
+            val knownFacts = memoryProvider().trim()
+            if (knownFacts.isNotEmpty()) {
+                appendLine(knownFacts)
+            }
             append("Keep final replies natural, witty, vivid, and razor-sharp for speech.")
         }
     }
@@ -1135,6 +1147,36 @@ class GeminiAgentClient(
                             }
                         },
                         required = listOf("protocol")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "save_user_memory",
+                        description = "Save a personal fact or preference about the user to local on-device DataStore memory (e.g. name, nickname, parked bike location, favorite game, city, or anything they ask you to remember).",
+                        properties = buildJsonObject {
+                            putJsonObject("key") {
+                                put("type", "STRING")
+                                put("description", "Short label/key such as 'name', 'nickname', 'bike_location', 'favorite_game', or 'city'.")
+                            }
+                            putJsonObject("value") {
+                                put("type", "STRING")
+                                put("description", "Value to remember.")
+                            }
+                        },
+                        required = listOf("key", "value")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "delete_user_memory",
+                        description = "Delete a previously saved personal fact or preference when the user asks you to forget it.",
+                        properties = buildJsonObject {
+                            putJsonObject("key") {
+                                put("type", "STRING")
+                                put("description", "Key of the memory to forget.")
+                            }
+                        },
+                        required = listOf("key")
                     )
                 )
                 add(

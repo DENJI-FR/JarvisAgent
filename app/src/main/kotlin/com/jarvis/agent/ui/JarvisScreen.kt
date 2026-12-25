@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -152,6 +153,7 @@ fun JarvisRootShell(
     activeMatrix: AiMatrix,
     encryptionState: AppEncryptionState,
     modesState: ModesAndKeyState,
+    userMemories: Map<String, String>,
     essentialShizukuNote: String,
     customization: CustomizationState,
     voiceLockState: VoiceLockState,
@@ -178,6 +180,9 @@ fun JarvisRootShell(
     shizukuAuthorized: Boolean,
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
+    onDeleteMemory: (String) -> Unit,
+    onClearAllMemories: () -> Unit,
+    onVoiceBargeInToggle: (Boolean) -> Unit,
     onEncryptionToggle: (Boolean) -> Unit,
     onBlockScreenshotsToggle: (Boolean) -> Unit,
     onWipeEncryptedHistory: () -> Unit,
@@ -320,8 +325,10 @@ fun JarvisRootShell(
                     activeMatrix = activeMatrix,
                     encryptionState = encryptionState,
                     modesState = modesState,
+                    userMemories = userMemories,
                     accessibilityConnected = serviceConnected,
                     shizukuReady = shizukuRunning && shizukuAuthorized && shizukuBound,
+                    shizukuInstalled = shizukuInstalled,
                     essentialShizukuNote = essentialShizukuNote,
                     customization = customization,
                     voiceSettings = voiceSettings,
@@ -341,6 +348,10 @@ fun JarvisRootShell(
                     glyphStatus = glyphStatus,
                     glyphActivePattern = glyphActivePattern,
                     glyphNote = glyphNote,
+                    onDeleteMemory = onDeleteMemory,
+                    onClearAllMemories = onClearAllMemories,
+                    onVoiceBargeInToggle = onVoiceBargeInToggle,
+                    onOpenShizukuApp = onOpenShizukuApp,
                     onEncryptionToggle = onEncryptionToggle,
                     onBlockScreenshotsToggle = onBlockScreenshotsToggle,
                     onWipeEncryptedHistory = onWipeEncryptedHistory,
@@ -993,9 +1004,6 @@ private fun ShizukuSetupDialog(
     onOpenShizukuApp: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.Surface,
@@ -1015,80 +1023,20 @@ private fun ShizukuSetupDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "Jarvis already works without Shizuku! For Wi-Fi, Bluetooth, or Private DNS toggles, Jarvis automatically opens the exact Android Settings panel. Power users who want silent background toggles or ADB shell commands can start Shizuku via PC USB debugging:",
                     style = MaterialTheme.typography.bodyMedium,
                     fontSize = 13.sp,
                     color = JarvisColors.TextSecondary
                 )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = JarvisColors.Background,
-                    border = BorderStroke(1.dp, JarvisColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = ShizukuManager.SHIZUKU_START_COMMAND,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            color = JarvisColors.Accent,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(ShizukuManager.SHIZUKU_START_COMMAND))
-                        copied = true
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = JarvisColors.Accent,
-                        contentColor = JarvisColors.Background
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (copied) "Copied!" else "Copy Command",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-                if (shizukuInstalled) {
-                    OutlinedButton(
-                        onClick = onOpenShizukuApp,
-                        border = BorderStroke(1.dp, JarvisColors.Border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = null,
-                            tint = JarvisColors.TextPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Open Shizuku App",
-                            color = JarvisColors.TextPrimary,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "Shizuku app (${ShizukuManager.SHIZUKU_PACKAGE_NAME}) is not installed yet.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = JarvisColors.WarningAmber
-                    )
-                }
+                ShizukuCommandsBlock(
+                    shizukuInstalled = shizukuInstalled,
+                    onOpenShizukuApp = onOpenShizukuApp
+                )
             }
         },
         confirmButton = {
@@ -1260,6 +1208,9 @@ private fun AssistantBubble(
             border = BorderStroke(1.dp, borderColor)
         ) {
             Column {
+                val clipboard = LocalClipboardManager.current
+                var copiedDraft by remember(entry.id) { mutableStateOf(false) }
+                val hasActionRow = entry.needsApiKeyAction || !entry.copyableText.isNullOrBlank()
                 SelectionContainer {
                     Text(
                         text = entry.text,
@@ -1269,37 +1220,67 @@ private fun AssistantBubble(
                             start = 14.dp,
                             end = 14.dp,
                             top = 10.dp,
-                            bottom = if (entry.needsApiKeyAction) 6.dp else 10.dp
+                            bottom = if (hasActionRow) 6.dp else 10.dp
                         )
                     )
                 }
-                if (entry.needsApiKeyAction) {
+                if (hasActionRow) {
                     Row(
                         modifier = Modifier.padding(start = 10.dp, end = 12.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = onReenterApiKey,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = JarvisColors.Accent,
-                                contentColor = JarvisColors.Background
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Key,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Re-enter API Key",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        if (!entry.copyableText.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(entry.copyableText))
+                                    copiedDraft = true
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.55f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedDraft) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    tint = JarvisColors.Accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (copiedDraft) "Copied!" else "Copy",
+                                    color = JarvisColors.Accent,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        if (entry.needsApiKeyAction) {
+                            Button(
+                                onClick = onReenterApiKey,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = JarvisColors.Accent,
+                                    contentColor = JarvisColors.Background
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Re-enter API Key",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
