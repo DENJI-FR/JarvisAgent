@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Point
 import android.graphics.Rect
@@ -12,6 +13,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Base64
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 
 @Serializable
@@ -242,7 +246,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             "RECENTS" -> GLOBAL_ACTION_RECENTS
             "NOTIFICATIONS" -> GLOBAL_ACTION_NOTIFICATIONS
             "QUICK_SETTINGS" -> GLOBAL_ACTION_QUICK_SETTINGS
-            "LOCK_SCREEN" -> {
+            "LOCK_SCREEN", "GLOBAL_ACTION_LOCK_SCREEN", "LOCKDOWN", "LOCK_PHONE" -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     GLOBAL_ACTION_LOCK_SCREEN
                 } else {
@@ -253,6 +257,127 @@ class JarvisAccessibilityService : AccessibilityService() {
             else -> return false
         }
         return performGlobalAction(globalAction)
+    }
+
+    data class ScreenCaptureResult(
+        val success: Boolean,
+        val jpegBase64: String? = null,
+        val width: Int = 0,
+        val height: Int = 0,
+        val error: String? = null
+    )
+
+    /**
+     * Captures the current screen in-memory via AccessibilityService.takeScreenshot() (API 30+),
+     * scales it down to max [maxWidth] px wide, compresses to JPEG Base64, and immediately
+     * recycles all bitmaps and closes the HardwareBuffer without ever writing to disk.
+     */
+    suspend fun captureScreenJpegBase64(
+        maxWidth: Int = 1080,
+        jpegQuality: Int = 78
+    ): ScreenCaptureResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return ScreenCaptureResult(false, error = "Screen Vision requires Android 11 (API 30) or higher.")
+        }
+
+        return withTimeoutOrNull(SCREENSHOT_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val buffer = screenshot.hardwareBuffer
+                                var hardwareBitmap: Bitmap? = null
+                                var softwareBitmap: Bitmap? = null
+                                var scaledBitmap: Bitmap? = null
+                                try {
+                                    hardwareBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                    if (hardwareBitmap == null) {
+                                        if (cont.isActive) {
+                                            cont.resume(ScreenCaptureResult(false, error = "Failed to wrap screenshot buffer."))
+                                        }
+                                        return
+                                    }
+                                    softwareBitmap = hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                    val src = softwareBitmap
+                                    if (src == null) {
+                                        if (cont.isActive) {
+                                            cont.resume(ScreenCaptureResult(false, error = "Failed to copy screenshot bitmap."))
+                                        }
+                                        return
+                                    }
+
+                                    val outBitmap = if (src.width > maxWidth) {
+                                        val ratio = maxWidth.toFloat() / src.width.toFloat()
+                                        val targetH = (src.height * ratio).toInt().coerceAtLeast(1)
+                                        scaledBitmap = Bitmap.createScaledBitmap(src, maxWidth, targetH, true)
+                                        scaledBitmap
+                                    } else {
+                                        src
+                                    }
+
+                                    val stream = ByteArrayOutputStream()
+                                    val compressed = outBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, stream)
+                                    if (!compressed) {
+                                        if (cont.isActive) {
+                                            cont.resume(ScreenCaptureResult(false, error = "JPEG compression failed."))
+                                        }
+                                        return
+                                    }
+                                    val bytes = stream.toByteArray()
+                                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            ScreenCaptureResult(
+                                                success = true,
+                                                jpegBase64 = base64,
+                                                width = outBitmap.width,
+                                                height = outBitmap.height
+                                            )
+                                        )
+                                    }
+                                } catch (e: Exception) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            ScreenCaptureResult(
+                                                false,
+                                                error = "Screenshot processing failed: ${e.message ?: "unknown error"}"
+                                            )
+                                        )
+                                    }
+                                } finally {
+                                    scaledBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                    softwareBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                    hardwareBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                    try {
+                                        buffer.close()
+                                    } catch (_: Exception) {
+                                        // Already closed.
+                                    }
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        ScreenCaptureResult(
+                                            false,
+                                            error = "takeScreenshot failed (code $errorCode). Ensure screen isn't FLAG_SECURE and Accessibility is active."
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    )
+                } catch (e: Exception) {
+                    if (cont.isActive) {
+                        cont.resume(ScreenCaptureResult(false, error = e.message ?: "takeScreenshot unavailable."))
+                    }
+                }
+            }
+        } ?: ScreenCaptureResult(false, error = "Screenshot timed out.")
     }
 
     private fun getActiveRootNode(): AccessibilityNodeInfo? {
@@ -521,6 +646,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         private const val TAP_DURATION_MS = 45L
         private const val SCROLL_DURATION_MS = 260L
         private const val GESTURE_TIMEOUT_MS = 2_000L
+        private const val SCREENSHOT_TIMEOUT_MS = 5_000L
 
         private val _instance = MutableStateFlow<JarvisAccessibilityService?>(null)
         val instance: StateFlow<JarvisAccessibilityService?> = _instance.asStateFlow()

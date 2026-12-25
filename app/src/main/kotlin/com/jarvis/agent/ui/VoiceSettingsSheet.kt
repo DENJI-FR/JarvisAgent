@@ -23,24 +23,37 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,16 +74,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvis.agent.BuildConfig
+import com.jarvis.agent.agent.CommandAlias
+import com.jarvis.agent.agent.CommandAliasStore
 import com.jarvis.agent.agent.VoiceOption
 import com.jarvis.agent.agent.VoicePreset
 import com.jarvis.agent.agent.VoiceSettings
 import com.jarvis.agent.agent.VoiceSettingsStore
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.glyph.GlyphStatus
+import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.ui.theme.JarvisColors
+import com.jarvis.agent.updater.ReleaseInfo
+import com.jarvis.agent.updater.UpdateStatus
 import kotlinx.coroutines.delay
+import java.io.File
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.min
@@ -78,8 +98,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Voice Choice selector + live dotted Arc Reactor Wallpaper + exclusive Nothing Phone (3a)
- * Glyph Controls card. Shown as the dedicated "HUD" tab in JarvisRootShell.
+ * Voice Choice selector + In-app Chat Background Arc Reactor controls + Now Bar Floating Pill +
+ * Notification Reader Access + Custom Aliases + In-App OTA Updater + Nothing Phone (3a) Glyph Controls.
  */
 @Composable
 fun VoiceHudScreen(
@@ -88,6 +108,14 @@ fun VoiceHudScreen(
     availableVoices: List<VoiceOption>,
     reactorTheme: ReactorTheme,
     reactorMode: ReactorMode,
+    reactorChatOpacity: Float,
+    nowBarRunning: Boolean,
+    overlayPermissionGranted: Boolean,
+    notifListenerEnabled: Boolean,
+    notifCachedCount: Int,
+    customAliases: List<CommandAlias>,
+    updateStatus: UpdateStatus,
+    silentUpdateCheck: Boolean,
     glyphSupported: Boolean,
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
@@ -99,7 +127,17 @@ fun VoiceHudScreen(
     onResetVoiceDefaults: () -> Unit,
     onPreviewVoice: () -> Unit,
     onReactorThemeChange: (ReactorTheme) -> Unit,
+    onReactorOpacityChange: (Float) -> Unit,
     onSetWallpaperClick: () -> Unit,
+    onNowBarToggle: (Boolean) -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    onAddAlias: (String, String) -> Unit,
+    onRemoveAlias: (String) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onSilentUpdateCheckChange: (Boolean) -> Unit,
+    onDownloadUpdate: (ReleaseInfo) -> Unit,
+    onInstallUpdate: (File) -> Unit,
+    onOpenReleasesPage: () -> Unit,
     onGlyphPatternClick: (pattern: String, brightness: Int?) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -111,19 +149,49 @@ fun VoiceHudScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        ArcReactorChatBackgroundCard(
+            theme = reactorTheme,
+            mode = reactorMode,
+            opacity = reactorChatOpacity,
+            onThemeChange = onReactorThemeChange,
+            onOpacityChange = onReactorOpacityChange,
+            onSetWallpaperClick = onSetWallpaperClick
+        )
+
+        NowBarOverlayCard(
+            running = nowBarRunning,
+            permissionGranted = overlayPermissionGranted,
+            onToggle = onNowBarToggle
+        )
+
+        NotificationReaderCard(
+            enabled = notifListenerEnabled,
+            cachedCount = notifCachedCount,
+            onOpenSettings = onOpenNotificationAccess
+        )
+
+        CustomAliasesCard(
+            customAliases = customAliases,
+            onAddAlias = onAddAlias,
+            onRemoveAlias = onRemoveAlias
+        )
+
+        AppUpdatesCard(
+            status = updateStatus,
+            silentCheckOnLaunch = silentUpdateCheck,
+            onCheckUpdates = onCheckUpdates,
+            onSilentCheckChange = onSilentUpdateCheckChange,
+            onDownloadUpdate = onDownloadUpdate,
+            onInstallUpdate = onInstallUpdate,
+            onOpenReleasesPage = onOpenReleasesPage
+        )
+
         GlyphControlsCard(
             supported = glyphSupported,
             status = glyphStatus,
             activePattern = glyphActivePattern,
             note = glyphNote,
             onPatternClick = onGlyphPatternClick
-        )
-
-        ArcReactorWallpaperCard(
-            theme = reactorTheme,
-            mode = reactorMode,
-            onThemeChange = onReactorThemeChange,
-            onSetWallpaperClick = onSetWallpaperClick
         )
 
         VoiceProfileCard(
@@ -360,10 +428,12 @@ private fun GlyphControlsCard(
 }
 
 @Composable
-private fun ArcReactorWallpaperCard(
+private fun ArcReactorChatBackgroundCard(
     theme: ReactorTheme,
     mode: ReactorMode,
+    opacity: Float,
     onThemeChange: (ReactorTheme) -> Unit,
+    onOpacityChange: (Float) -> Unit,
     onSetWallpaperClick: () -> Unit
 ) {
     Surface(
@@ -374,21 +444,23 @@ private fun ArcReactorWallpaperCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.Wallpaper,
+                    imageVector = Icons.Rounded.AutoAwesome,
                     contentDescription = null,
                     tint = JarvisColors.Accent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Dotted Arc Reactor Wallpaper",
+                    text = "Chat Background: Dotted Arc Reactor",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = JarvisColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -401,21 +473,22 @@ private fun ArcReactorWallpaperCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(172.dp)
+                    .height(152.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black),
+                    .background(JarvisColors.Background),
                 contentAlignment = Alignment.Center
             ) {
-                ArcReactorMiniPreview(
+                ArcReactorChatBackground(
                     theme = theme,
-                    reactive = mode != ReactorMode.IDLE,
+                    mode = mode,
+                    opacity = opacity,
                     modifier = Modifier.fillMaxSize()
                 )
                 Text(
-                    text = "AMOLED · 30 FPS · REACTIVE",
+                    text = "IN-APP CHAT · 30 FPS · REACTIVE",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = if (theme == ReactorTheme.CYAN) {
-                        JarvisColors.Accent.copy(alpha = 0.7f)
+                        JarvisColors.Accent.copy(alpha = 0.72f)
                     } else {
                         Color.White.copy(alpha = 0.65f)
                     },
@@ -457,26 +530,527 @@ private fun ArcReactorWallpaperCard(
                 }
             }
 
-            Button(
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Background Opacity",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = JarvisColors.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${(opacity * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.Accent
+                )
+            }
+            Slider(
+                value = opacity,
+                onValueChange = onOpacityChange,
+                valueRange = ArcReactorState.MIN_CHAT_OPACITY..ArcReactorState.MAX_CHAT_OPACITY,
+                colors = SliderDefaults.colors(
+                    thumbColor = JarvisColors.Accent,
+                    activeTrackColor = JarvisColors.Accent,
+                    inactiveTrackColor = JarvisColors.SurfaceElevated
+                )
+            )
+
+            TextButton(
                 onClick = onSetWallpaperClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = JarvisColors.Accent,
-                    contentColor = JarvisColors.Background
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp)
+                modifier = Modifier.align(Alignment.End)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Wallpaper,
                     contentDescription = null,
+                    tint = JarvisColors.TextSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Also set as phone live wallpaper (optional)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowBarOverlayCard(
+    running: Boolean,
+    permissionGranted: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(
+            1.dp,
+            if (running) JarvisColors.Accent.copy(alpha = 0.5f) else JarvisColors.Border
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Layers,
+                contentDescription = null,
+                tint = if (running) JarvisColors.Accent else JarvisColors.TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Now Bar Floating Pill",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = JarvisColors.TextPrimary
+                )
+                Text(
+                    text = when {
+                        running -> "Active over other apps — tap pill to talk or drag"
+                        !permissionGranted -> "Requires 'Display over other apps' permission"
+                        else -> "Sleek draggable pill overlay + Quick Settings Tile"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (running) JarvisColors.ActiveGreen else JarvisColors.TextSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = running,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = JarvisColors.Background,
+                    checkedTrackColor = JarvisColors.Accent,
+                    uncheckedThumbColor = JarvisColors.TextSecondary,
+                    uncheckedTrackColor = JarvisColors.Background,
+                    uncheckedBorderColor = JarvisColors.Border
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationReaderCard(
+    enabled: Boolean,
+    cachedCount: Int,
+    onOpenSettings: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(
+            1.dp,
+            if (enabled) JarvisColors.ActiveGreen.copy(alpha = 0.4f) else JarvisColors.Border
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = if (enabled) JarvisColors.ActiveGreen else JarvisColors.TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Notification Reader & Smart Reply",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = JarvisColors.TextPrimary
+                    )
+                    Text(
+                        text = if (enabled) {
+                            "Active · $cachedCount recent message(s) in RAM buffer (max 15)"
+                        } else {
+                            "Optional · Read & reply to WhatsApp/SMS hands-free"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (enabled) JarvisColors.ActiveGreen else JarvisColors.TextSecondary
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onOpenSettings,
+                border = BorderStroke(1.dp, if (enabled) JarvisColors.ActiveGreen.copy(alpha = 0.45f) else JarvisColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (enabled) "Manage Notification Access" else "Enable Notification Access",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (enabled) JarvisColors.ActiveGreen else JarvisColors.Accent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomAliasesCard(
+    customAliases: List<CommandAlias>,
+    onAddAlias: (String, String) -> Unit,
+    onRemoveAlias: (String) -> Unit
+) {
+    var phraseInput by remember { mutableStateOf("") }
+    var targetInput by remember { mutableStateOf("") }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(1.dp, JarvisColors.Border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = JarvisColors.Accent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Custom Command Aliases",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = JarvisColors.TextPrimary
+                    )
+                    Text(
+                        text = "Built-in lock: \"lockdown\", \"screen band karo\", \"lock phone\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextSecondary
+                    )
+                }
+            }
+
+            if (customAliases.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    customAliases.forEach { alias ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = JarvisColors.Background,
+                            border = BorderStroke(1.dp, JarvisColors.Border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "\"${alias.phrase}\"  →  \"${alias.targetCommand}\"",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onRemoveAlias(alias.phrase) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove alias",
+                                        tint = JarvisColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = phraseInput,
+                    onValueChange = { phraseInput = it },
+                    placeholder = { Text("Say…", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = JarvisColors.Accent,
+                        unfocusedBorderColor = JarvisColors.Border,
+                        focusedTextColor = JarvisColors.TextPrimary,
+                        unfocusedTextColor = JarvisColors.TextPrimary
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = targetInput,
+                    onValueChange = { targetInput = it },
+                    placeholder = { Text("Action…", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = JarvisColors.Accent,
+                        unfocusedBorderColor = JarvisColors.Border,
+                        focusedTextColor = JarvisColors.TextPrimary,
+                        unfocusedTextColor = JarvisColors.TextPrimary
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Button(
+                onClick = {
+                    val p = phraseInput.trim()
+                    val t = targetInput.trim()
+                    if (p.isNotEmpty() && t.isNotEmpty()) {
+                        onAddAlias(p, t)
+                        phraseInput = ""
+                        targetInput = ""
+                    }
+                },
+                enabled = phraseInput.isNotBlank() && targetInput.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = JarvisColors.Accent,
+                    contentColor = JarvisColors.Background
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Set Arc Reactor Wallpaper",
+                    text = "Save Alias",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdatesCard(
+    status: UpdateStatus,
+    silentCheckOnLaunch: Boolean,
+    onCheckUpdates: () -> Unit,
+    onSilentCheckChange: (Boolean) -> Unit,
+    onDownloadUpdate: (ReleaseInfo) -> Unit,
+    onInstallUpdate: (File) -> Unit,
+    onOpenReleasesPage: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(
+            1.dp,
+            if (status is UpdateStatus.UpdateAvailable || status is UpdateStatus.ReadyToInstall) {
+                JarvisColors.ActiveGreen.copy(alpha = 0.55f)
+            } else {
+                JarvisColors.Border
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = JarvisColors.Accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "In-App Updates (OTA)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = JarvisColors.TextPrimary
+                    )
+                    Text(
+                        text = "Current: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextSecondary
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Silent check on launch",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = JarvisColors.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = silentCheckOnLaunch,
+                    onCheckedChange = onSilentCheckChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = JarvisColors.Background,
+                        checkedTrackColor = JarvisColors.Accent,
+                        uncheckedThumbColor = JarvisColors.TextSecondary,
+                        uncheckedTrackColor = JarvisColors.Background,
+                        uncheckedBorderColor = JarvisColors.Border
+                    )
+                )
+            }
+
+            when (status) {
+                is UpdateStatus.Idle -> Unit
+
+                is UpdateStatus.Checking -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = JarvisColors.Accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Checking GitHub Releases…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.Accent
+                        )
+                    }
+                }
+
+                is UpdateStatus.UpToDate -> {
+                    Text(
+                        text = "You're up to date (v${status.currentVersion}), sir.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.ActiveGreen
+                    )
+                }
+
+                is UpdateStatus.UpdateAvailable -> {
+                    val release = status.release
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = JarvisColors.Background,
+                        border = BorderStroke(1.dp, JarvisColors.ActiveGreen.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Update available: ${release.tagName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.ActiveGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = release.changelog.take(280),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisColors.TextSecondary
+                            )
+                            Button(
+                                onClick = { onDownloadUpdate(release) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = JarvisColors.ActiveGreen,
+                                    contentColor = JarvisColors.Background
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Download & Install ${release.tagName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is UpdateStatus.Downloading -> {
+                    val pct = (status.progress * 100f).roundToInt()
+                    val mb = status.downloadedBytes / (1024f * 1024f)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Downloading ${status.release.apkName}… $pct% (%.1f MB)".format(Locale.US, mb),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.Accent
+                        )
+                        LinearProgressIndicator(
+                            progress = { status.progress },
+                            color = JarvisColors.Accent,
+                            trackColor = JarvisColors.SurfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                is UpdateStatus.ReadyToInstall -> {
+                    Button(
+                        onClick = { onInstallUpdate(status.apkFile) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = JarvisColors.ActiveGreen,
+                            contentColor = JarvisColors.Background
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Install ${status.release.tagName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                is UpdateStatus.Error -> {
+                    Text(
+                        text = status.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.WarningAmber
+                    )
+                    if (status.showOpenReleases) {
+                        OutlinedButton(
+                            onClick = onOpenReleasesPage,
+                            border = BorderStroke(1.dp, JarvisColors.Border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Open GitHub Releases",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.Accent
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onCheckUpdates,
+                enabled = status !is UpdateStatus.Checking && status !is UpdateStatus.Downloading,
+                border = BorderStroke(1.dp, JarvisColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Check for Updates",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = JarvisColors.TextPrimary
                 )
             }
         }

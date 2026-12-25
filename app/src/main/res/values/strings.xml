@@ -2,10 +2,14 @@
 <resources>
     <string name="app_name">JarvisAgent</string>
     <string name="accessibility_service_label">JarvisAgent UI Control</string>
-    <string name="accessibility_service_description">Allows JarvisAgent to read on-screen elements, tap buttons, type into focused fields, scroll, and trigger system navigation actions when you issue a command.</string>
+    <string name="accessibility_service_description">Allows JarvisAgent to read on-screen elements, tap buttons, type into focused fields, scroll, lock the screen, capture in-memory screen snapshots on request, and trigger system navigation actions.</string>
     <string name="wakeword_channel_name">Jarvis Wake Word</string>
     <string name="wakeword_channel_description">Runs offline on-device wake-word detection for \"Hey Jarvis\" without streaming audio to the cloud.</string>
     <string name="wakeword_stop">Turn OFF</string>
+    <string name="nowbar_channel_name">Jarvis Now Bar</string>
+    <string name="nowbar_channel_description">Keeps the optional floating Jarvis pill overlay responsive over other apps.</string>
+    <string name="nowbar_tile_label">Jarvis</string>
+    <string name="notification_listener_label">JarvisAgent Notifications</string>
     <string name="wallpaper_label">Jarvis Arc Reactor</string>
     <string name="wallpaper_description">Minimalist dotted Arc Reactor live wallpaper on pitch-black AMOLED that pulses subtly when Jarvis listens or speaks.</string>
 </resources>

@@ -24,6 +24,7 @@ import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.glyph.GlyphActionResult
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.service.JarvisAccessibilityService
+import com.jarvis.agent.service.JarvisNotificationListener
 import com.jarvis.agent.service.ScreenElement
 import com.jarvis.agent.service.ShizukuManager
 import kotlinx.coroutines.delay
@@ -38,6 +39,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -50,7 +53,8 @@ data class ToolExecutionResult(
 class ToolExecutor(
     private val context: Context,
     private val shizukuManager: ShizukuManager = ShizukuManager.getInstance(context),
-    private val glyphController: GlyphController = GlyphController.getInstance(context)
+    private val glyphController: GlyphController = GlyphController.getInstance(context),
+    var screenVisionAnalyzer: (suspend (jpegBase64: String, question: String) -> Result<String>)? = null
 ) {
 
     private val json = Json { encodeDefaults = false }
@@ -175,6 +179,23 @@ class ToolExecutor(
             }
 
             "show_battery_on_glyph" -> glyphResult(glyphController.showBatteryOnGlyph())
+
+            "capture_and_analyze_screen" -> {
+                val question = args.stringArg("question").orEmpty()
+                    .ifBlank { "Describe what is currently visible on my screen concisely." }
+                captureAndAnalyzeScreen(question)
+            }
+
+            "read_notifications" -> {
+                val filter = args.stringArg("app_or_sender")
+                readNotifications(filter)
+            }
+
+            "reply_notification" -> {
+                val sender = args.stringArg("sender") ?: return missingArg("sender")
+                val replyText = args.stringArg("reply_text") ?: return missingArg("reply_text")
+                replyNotification(sender, replyText)
+            }
 
             "set_private_dns" -> {
                 val mode = args.stringArg("mode") ?: return missingArg("mode")
@@ -372,7 +393,11 @@ class ToolExecutor(
     }
 
     private suspend fun globalAction(action: String): ToolExecutionResult {
-        val normalized = action.trim().uppercase()
+        val rawUpper = action.trim().uppercase()
+        val normalized = when (rawUpper) {
+            "GLOBAL_ACTION_LOCK_SCREEN", "LOCKDOWN", "LOCK_PHONE", "SCREEN_OFF" -> "LOCK_SCREEN"
+            else -> rawUpper
+        }
         if (normalized !in VALID_GLOBAL_ACTIONS) {
             return errorResult(
                 "Invalid global action \"$action\". Use BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, LOCK_SCREEN, or POWER_DIALOG."
@@ -1419,6 +1444,98 @@ class ToolExecutor(
             if (service.lastEventTimeMs > previousEventMs) return
             delay(POLL_INTERVAL_MS)
         }
+    }
+
+    private suspend fun captureAndAnalyzeScreen(question: String): ToolExecutionResult {
+        val service = JarvisAccessibilityService.current
+            ?: return accessibilityDisabledError()
+        val analyzer = screenVisionAnalyzer
+            ?: return errorResult("Screen Vision analyzer is not configured yet.")
+
+        val capture = service.captureScreenJpegBase64(maxWidth = 1080, jpegQuality = 78)
+        if (!capture.success || capture.jpegBase64.isNullOrBlank()) {
+            return errorResult(capture.error ?: "Unable to capture screen.")
+        }
+
+        val analysis = analyzer(capture.jpegBase64, question)
+        return analysis.fold(
+            onSuccess = { text ->
+                ToolExecutionResult(
+                    success = true,
+                    output = buildJsonObject {
+                        put("success", true)
+                        put("question", question)
+                        put("resolution", "${capture.width}x${capture.height}")
+                        put("analysis", text)
+                    },
+                    summary = "Analyzed screen (${capture.width}x${capture.height})"
+                )
+            },
+            onFailure = { err ->
+                errorResult(err.message ?: "Gemini Vision analysis failed.")
+            }
+        )
+    }
+
+    private fun readNotifications(appOrSender: String?): ToolExecutionResult {
+        if (!JarvisNotificationListener.isEnabledInSettings(context)) {
+            return errorResult(
+                "Notification Access is not enabled yet. Enable 'JarvisAgent Notifications' in the HUD or Setup tab to read and reply to messages."
+            )
+        }
+
+        val items = JarvisNotificationListener.getRecent(appOrSender)
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        return ToolExecutionResult(
+            success = true,
+            output = buildJsonObject {
+                put("success", true)
+                put("count", items.size)
+                if (!appOrSender.isNullOrBlank()) put("filter", appOrSender)
+                putJsonArray("notifications") {
+                    items.forEach { n ->
+                        add(
+                            buildJsonObject {
+                                put("app", n.appLabel)
+                                put("sender", n.sender)
+                                put("title", n.title)
+                                put("text", n.text)
+                                put("time", timeFmt.format(Date(n.timestampMs)))
+                                put("canReply", n.canReply && n.isActive)
+                            }
+                        )
+                    }
+                }
+            },
+            summary = if (items.isEmpty()) {
+                "No matching notifications"
+            } else {
+                "Read ${items.size} notification(s)"
+            }
+        )
+    }
+
+    private fun replyNotification(sender: String, replyText: String): ToolExecutionResult {
+        if (!JarvisNotificationListener.isEnabledInSettings(context)) {
+            return errorResult(
+                "Notification Access is not enabled yet. Enable 'JarvisAgent Notifications' in the HUD or Setup tab to reply hands-free."
+            )
+        }
+
+        val result = JarvisNotificationListener.sendReply(context, sender, replyText)
+        return ToolExecutionResult(
+            success = result.success,
+            output = buildJsonObject {
+                put("success", result.success)
+                put("message", result.message)
+                if (result.targetSender.isNotBlank()) put("sender", result.targetSender)
+            },
+            summary = if (result.success) {
+                "Replied to ${result.targetSender}"
+            } else {
+                result.message.take(80)
+            }
+        )
     }
 
     private fun accessibilityDisabledError(): ToolExecutionResult =

@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.ChatEntry
+import com.jarvis.agent.agent.CommandAlias
 import com.jarvis.agent.agent.JarvisUiState
 import com.jarvis.agent.agent.ToolCallRecord
 import com.jarvis.agent.agent.VoiceOption
@@ -110,6 +111,9 @@ import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.ui.theme.JarvisColors
+import com.jarvis.agent.updater.ReleaseInfo
+import com.jarvis.agent.updater.UpdateStatus
+import java.io.File
 
 enum class AppTab(val label: String) {
     CHAT("Chat"),
@@ -125,10 +129,10 @@ private enum class PillTone {
 }
 
 private val SAMPLE_PROMPTS = listOf(
-    "Battery kitni hai?",
-    "How many contacts?",
-    "Flashlight jalao",
-    "Set a 5 min timer"
+    "Lockdown",
+    "What's on my screen?",
+    "Any new messages?",
+    "Battery kitni hai?"
 )
 
 @Composable
@@ -140,6 +144,14 @@ fun JarvisRootShell(
     availableVoices: List<VoiceOption>,
     reactorTheme: ReactorTheme,
     reactorMode: ReactorMode,
+    reactorChatOpacity: Float,
+    nowBarRunning: Boolean,
+    overlayPermissionGranted: Boolean,
+    notifListenerEnabled: Boolean,
+    notifCachedCount: Int,
+    customAliases: List<CommandAlias>,
+    updateStatus: UpdateStatus,
+    silentUpdateCheck: Boolean,
     glyphSupported: Boolean,
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
@@ -176,7 +188,17 @@ fun JarvisRootShell(
     onResetVoiceDefaults: () -> Unit,
     onPreviewVoice: () -> Unit,
     onReactorThemeChange: (ReactorTheme) -> Unit,
+    onReactorOpacityChange: (Float) -> Unit,
     onSetWallpaperClick: () -> Unit,
+    onNowBarToggle: (Boolean) -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    onAddAlias: (String, String) -> Unit,
+    onRemoveAlias: (String) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onSilentUpdateCheckChange: (Boolean) -> Unit,
+    onDownloadUpdate: (ReleaseInfo) -> Unit,
+    onInstallUpdate: (File) -> Unit,
+    onOpenReleasesPage: () -> Unit,
     onGlyphPatternClick: (pattern: String, brightness: Int?) -> Unit
 ) {
     var activeTab by remember { mutableStateOf(AppTab.CHAT) }
@@ -205,7 +227,17 @@ fun JarvisRootShell(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            HudDotMatrixBackground(modifier = Modifier.fillMaxSize())
+            if (activeTab == AppTab.CHAT) {
+                HudDotMatrixBackground(modifier = Modifier.fillMaxSize())
+                ArcReactorChatBackground(
+                    theme = reactorTheme,
+                    mode = reactorMode,
+                    opacity = reactorChatOpacity,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                HudDotMatrixBackground(modifier = Modifier.fillMaxSize())
+            }
             when (activeTab) {
                 AppTab.CHAT -> ChatTabContent(
                     state = state,
@@ -243,6 +275,14 @@ fun JarvisRootShell(
                     availableVoices = availableVoices,
                     reactorTheme = reactorTheme,
                     reactorMode = reactorMode,
+                    reactorChatOpacity = reactorChatOpacity,
+                    nowBarRunning = nowBarRunning,
+                    overlayPermissionGranted = overlayPermissionGranted,
+                    notifListenerEnabled = notifListenerEnabled,
+                    notifCachedCount = notifCachedCount,
+                    customAliases = customAliases,
+                    updateStatus = updateStatus,
+                    silentUpdateCheck = silentUpdateCheck,
                     glyphSupported = glyphSupported,
                     glyphStatus = glyphStatus,
                     glyphActivePattern = glyphActivePattern,
@@ -254,7 +294,17 @@ fun JarvisRootShell(
                     onResetVoiceDefaults = onResetVoiceDefaults,
                     onPreviewVoice = onPreviewVoice,
                     onReactorThemeChange = onReactorThemeChange,
+                    onReactorOpacityChange = onReactorOpacityChange,
                     onSetWallpaperClick = onSetWallpaperClick,
+                    onNowBarToggle = onNowBarToggle,
+                    onOpenNotificationAccess = onOpenNotificationAccess,
+                    onAddAlias = onAddAlias,
+                    onRemoveAlias = onRemoveAlias,
+                    onCheckUpdates = onCheckUpdates,
+                    onSilentUpdateCheckChange = onSilentUpdateCheckChange,
+                    onDownloadUpdate = onDownloadUpdate,
+                    onInstallUpdate = onInstallUpdate,
+                    onOpenReleasesPage = onOpenReleasesPage,
                     onGlyphPatternClick = onGlyphPatternClick
                 )
             }
@@ -1028,7 +1078,7 @@ private fun EmptyWelcomePane(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "English, Hindi, or Hinglish — voice or text. Tune voice & Arc Reactor wallpaper in the HUD tab.",
+            text = "English, Hindi, or Hinglish — voice, Screen Vision, or notifications. Customize HUD & updates in the HUD tab.",
             style = MaterialTheme.typography.bodyMedium,
             color = JarvisColors.TextSecondary,
             fontSize = 13.5.sp
@@ -1041,8 +1091,8 @@ private fun EmptyWelcomePane(
             SAMPLE_PROMPTS.forEach { suggestion ->
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = JarvisColors.SurfaceElevated,
-                    border = BorderStroke(1.dp, JarvisColors.Border),
+                    color = JarvisColors.SurfaceElevated.copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.25f)),
                     modifier = Modifier.clickable { onPromptPicked(suggestion) }
                 ) {
                     Text(
@@ -1066,8 +1116,8 @@ private fun UserBubble(text: String) {
         Surface(
             modifier = Modifier.widthIn(max = 290.dp),
             shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-            color = JarvisColors.AccentMuted,
-            border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.25f))
+            color = JarvisColors.AccentMuted.copy(alpha = 0.74f),
+            border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.34f))
         ) {
             SelectionContainer {
                 Text(
@@ -1088,9 +1138,9 @@ private fun AssistantBubble(
     onReenterApiKey: () -> Unit
 ) {
     val borderColor = if (entry.isError) {
-        JarvisColors.ErrorRed.copy(alpha = 0.35f)
+        JarvisColors.ErrorRed.copy(alpha = 0.42f)
     } else {
-        JarvisColors.Border
+        JarvisColors.Border.copy(alpha = 0.85f)
     }
 
     Column(
@@ -1114,7 +1164,11 @@ private fun AssistantBubble(
         Surface(
             modifier = Modifier.widthIn(max = 320.dp),
             shape = RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
-            color = if (entry.isError) JarvisColors.ErrorRedBg else JarvisColors.Surface,
+            color = if (entry.isError) {
+                JarvisColors.ErrorRedBg.copy(alpha = 0.84f)
+            } else {
+                JarvisColors.Surface.copy(alpha = 0.74f)
+            },
             border = BorderStroke(1.dp, borderColor)
         ) {
             Column {

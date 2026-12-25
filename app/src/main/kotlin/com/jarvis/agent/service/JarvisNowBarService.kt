@@ -1,0 +1,810 @@
+package com.jarvis.agent.service
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.jarvis.agent.MainActivity
+import com.jarvis.agent.R
+import com.jarvis.agent.agent.ChatEntry
+import com.jarvis.agent.agent.JarvisSession
+import com.jarvis.agent.agent.VoiceSettingsStore
+import com.jarvis.agent.glyph.GlyphController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * Samsung Now Bar-style floating pill overlay powered by SYSTEM_ALERT_WINDOW.
+ * Syncs live with ArcReactorState.mode and JarvisSession.uiState via StateFlow,
+ * supports drag-to-reposition (top/bottom edge snapping), expands smoothly on tap
+ * to expose a quick mic trigger, live transcript, and one-tap close.
+ */
+class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var windowManager: WindowManager
+    private lateinit var session: JarvisSession
+    private lateinit var voiceSettingsStore: VoiceSettingsStore
+    private lateinit var glyphController: GlyphController
+
+    private var overlayRoot: LinearLayout? = null
+    private var expandedRow: LinearLayout? = null
+    private var reactorDot: MiniReactorDotView? = null
+    private var statusText: TextView? = null
+    private var transcriptText: TextView? = null
+    private var micButton: ImageButton? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+
+    private var isExpanded = false
+    private var isListeningLocal = false
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var textToSpeech: TextToSpeech? = null
+    private var ttsReady = false
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        session = JarvisSession.getInstance(this)
+        voiceSettingsStore = VoiceSettingsStore.getInstance(this)
+        glyphController = GlyphController.getInstance(this).apply { initialize() }
+        ArcReactorState.loadTheme(this)
+        ensureChannel()
+        textToSpeech = TextToSpeech(this, this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopOverlay()
+                return START_NOT_STICKY
+            }
+
+            ACTION_LISTEN -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopOverlay()
+                    return START_NOT_STICKY
+                }
+                promoteForeground()
+                ensureOverlayAttached()
+                setExpanded(true)
+                startQuickListen()
+                return START_STICKY
+            }
+
+            else -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopOverlay()
+                    return START_NOT_STICKY
+                }
+                promoteForeground()
+                ensureOverlayAttached()
+                if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
+                    setExpanded(true)
+                    mainHandler.postDelayed({ startQuickListen() }, 180L)
+                }
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            ttsReady = true
+            textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    ArcReactorState.setMode(ReactorMode.SPEAKING)
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                }
+            })
+        }
+    }
+
+    private fun promoteForeground() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        _isRunning.value = true
+    }
+
+    private fun ensureChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.nowbar_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.nowbar_channel_description)
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            101,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, JarvisNowBarService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_jarvis_tile)
+            .setContentTitle("Jarvis Now Bar Active")
+            .setContentText("Tap pill to talk or expand over any app.")
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, "Close", stopIntent)
+            .build()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun ensureOverlayAttached() {
+        if (overlayRoot != null) return
+
+        val pillBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(26).toFloat()
+            setColor(Color.parseColor("#E6080E16"))
+            setStroke(dp(1), Color.parseColor("#4D00E5FF"))
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillBg
+            elevation = dp(10).toFloat()
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+
+        // Compact header row (always visible)
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val dot = MiniReactorDotView(this)
+        val dotLp = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+            marginEnd = dp(8)
+        }
+        headerRow.addView(dot, dotLp)
+
+        val statusTv = TextView(this).apply {
+            text = "Standby"
+            setTextColor(Color.parseColor("#EAF6FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val statusLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            weight = 1f
+            marginEnd = dp(6)
+        }
+        headerRow.addView(statusTv, statusLp)
+
+        val quickMicBtn = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_btn_speak_now)
+            setColorFilter(Color.parseColor("#00E5FF"))
+            background = circleDrawable("#2200E5FF")
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            contentDescription = "Ask Jarvis"
+            setOnClickListener {
+                if (isListeningLocal) {
+                    stopQuickListen()
+                } else {
+                    setExpanded(true)
+                    startQuickListen()
+                }
+            }
+        }
+        headerRow.addView(quickMicBtn, LinearLayout.LayoutParams(dp(28), dp(28)))
+
+        root.addView(
+            headerRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // Expanded panel (revealed on tap)
+        val expanded = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, dp(2))
+        }
+
+        val transcriptTv = TextView(this).apply {
+            text = "Tap the mic to speak to Jarvis, sir."
+            setTextColor(Color.parseColor("#B6CFE2"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        expanded.addView(
+            transcriptTv,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        val openBtn = makePillActionButton("Open App", "#192634", "#EAF6FF") {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(openIntent)
+            setExpanded(false)
+        }
+        actionRow.addView(
+            openBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+        )
+
+        val closeBtn = makePillActionButton("Close", "#33171A", "#FF8A8A") {
+            stopOverlay()
+        }
+        actionRow.addView(closeBtn)
+
+        expanded.addView(
+            actionRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        root.addView(
+            expanded,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val params = WindowManager.LayoutParams(
+            dp(208),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(44)
+        }
+
+        attachDragAndTap(headerRow, params, root)
+
+        try {
+            windowManager.addView(root, params)
+            overlayRoot = root
+            expandedRow = expanded
+            reactorDot = dot
+            statusText = statusTv
+            transcriptText = transcriptTv
+            micButton = quickMicBtn
+            layoutParams = params
+            observeSharedState()
+        } catch (_: Exception) {
+            stopOverlay()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragAndTap(handle: View, params: WindowManager.LayoutParams, root: View) {
+        var initialX = 0
+        var initialY = 0
+        var touchStartX = 0f
+        var touchStartY = 0f
+        var dragging = false
+
+        handle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    touchStartX = event.rawX
+                    touchStartY = event.rawY
+                    dragging = false
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - touchStartX
+                    val dy = event.rawY - touchStartY
+                    if (!dragging && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        params.x = (initialX + dx.toInt())
+                        params.y = (initialY + dy.toInt()).coerceAtLeast(dp(12))
+                        runCatching { windowManager.updateViewLayout(root, params) }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging) {
+                        setExpanded(!isExpanded)
+                    } else {
+                        snapToNearestEdge(params, root)
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun snapToNearestEdge(params: WindowManager.LayoutParams, root: View) {
+        val screenH = resources.displayMetrics.heightPixels
+        val topAnchorY = dp(44)
+        val bottomAnchorY = (screenH - dp(128)).coerceAtLeast(topAnchorY)
+        val targetY = if (params.y < screenH / 2) topAnchorY else bottomAnchorY
+        val targetX = 0
+
+        val startX = params.x
+        val startY = params.y
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                params.x = (startX + (targetX - startX) * f).toInt()
+                params.y = (startY + (targetY - startY) * f).toInt()
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+            start()
+        }
+    }
+
+    private fun setExpanded(expand: Boolean) {
+        isExpanded = expand
+        val root = overlayRoot ?: return
+        val params = layoutParams ?: return
+        expandedRow?.visibility = if (expand) View.VISIBLE else View.GONE
+        val targetWidth = if (expand) dp(296) else dp(208)
+        val startWidth = params.width
+
+        ValueAnimator.ofInt(startWidth, targetWidth).apply {
+            duration = 170L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                params.width = anim.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+            start()
+        }
+    }
+
+    private fun observeSharedState() {
+        serviceScope.launch {
+            combine(
+                ArcReactorState.mode,
+                ArcReactorState.theme,
+                session.uiState
+            ) { mode, theme, uiState ->
+                Triple(mode, theme, uiState)
+            }.collect { (mode, theme, uiState) ->
+                reactorDot?.updateVisual(mode, theme)
+                val headline = when {
+                    isListeningLocal || uiState.isListening -> "Listening…"
+                    mode == ReactorMode.PROCESSING || uiState.isRunning ->
+                        uiState.statusLine.ifBlank { "Thinking…" }
+                    mode == ReactorMode.SPEAKING -> "Speaking…"
+                    mode == ReactorMode.LISTENING -> "Listening…"
+                    else -> "Standby"
+                }
+                statusText?.text = headline
+
+                val latestReply = uiState.entries
+                    .lastOrNull { it is ChatEntry.Assistant }
+                    ?.let { (it as ChatEntry.Assistant).text }
+
+                val detail = when {
+                    uiState.inputText.isNotBlank() && (isListeningLocal || uiState.isListening) ->
+                        "“${uiState.inputText}”"
+                    uiState.isRunning && uiState.liveToolCalls.isNotEmpty() ->
+                        "Running: ${uiState.liveToolCalls.last().name}"
+                    !latestReply.isNullOrBlank() -> latestReply
+                    else -> "Tap the mic to speak to Jarvis, sir."
+                }
+                transcriptText?.text = detail
+                micButton?.setColorFilter(
+                    if (isListeningLocal || uiState.isListening) {
+                        Color.parseColor("#FF6B6B")
+                    } else if (theme == ReactorTheme.CYAN) {
+                        Color.parseColor("#00E5FF")
+                    } else {
+                        Color.WHITE
+                    }
+                )
+            }
+        }
+    }
+
+    private fun startQuickListen() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            transcriptText?.text = "Speech recognizer unavailable on this device."
+            return
+        }
+        stopSpeaking()
+        WakeWordService.pauseForExternalMic(this)
+        releaseRecognizer()
+        session.onInputChange("")
+
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    isListeningLocal = true
+                    session.setListening(true)
+                    ArcReactorState.setMode(ReactorMode.LISTENING)
+                    glyphController.onListeningStarted()
+                    statusText?.text = "Listening…"
+                }
+
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() {
+                    isListeningLocal = false
+                    session.setListening(false)
+                }
+
+                override fun onError(error: Int) {
+                    releaseRecognizer()
+                    isListeningLocal = false
+                    session.setListening(false)
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                    glyphController.onIdle()
+                    WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                }
+
+                override fun onResults(results: Bundle?) {
+                    releaseRecognizer()
+                    isListeningLocal = false
+                    session.setListening(false)
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!spoken.isNullOrEmpty()) {
+                        transcriptText?.text = "“$spoken”"
+                        session.submitCommand(
+                            rawCommand = spoken,
+                            forceSpeak = true,
+                            onFinished = {
+                                WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                            },
+                            onSpeakReply = { reply ->
+                                speakReply(reply)
+                            }
+                        )
+                    } else {
+                        ArcReactorState.setMode(ReactorMode.IDLE)
+                        glyphController.onIdle()
+                        WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                    if (!partial.isNullOrBlank()) {
+                        session.onInputChange(partial)
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+        }
+
+        val lang = session.uiState.value.selectedLanguage
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.sttLocaleTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang.sttLocaleTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        isListeningLocal = true
+        session.setListening(true)
+        ArcReactorState.setMode(ReactorMode.LISTENING)
+        speechRecognizer?.startListening(intent)
+    }
+
+    private fun stopQuickListen() {
+        releaseRecognizer()
+        isListeningLocal = false
+        session.setListening(false)
+        ArcReactorState.setMode(ReactorMode.IDLE)
+        glyphController.onIdle()
+        WakeWordService.resumeAfterExternalMic(this)
+    }
+
+    private fun speakReply(message: String) {
+        if (WakeWordService.isServiceRunning) {
+            WakeWordService.speakText(this, message)
+            return
+        }
+        val tts = textToSpeech
+        if (!ttsReady || tts == null) {
+            ArcReactorState.setMode(ReactorMode.IDLE)
+            return
+        }
+        val clean = message.replace(Regex("[*_`#]+"), "").trim()
+        if (clean.isEmpty()) return
+        voiceSettingsStore.applyToTts(tts, clean, session.uiState.value.selectedLanguage)
+        ArcReactorState.setMode(ReactorMode.SPEAKING)
+        glyphController.onSpeakingStarted()
+        val queued = tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "nowbar-reply")
+        if (queued == TextToSpeech.ERROR) {
+            ArcReactorState.setMode(ReactorMode.IDLE)
+            glyphController.onIdle()
+        }
+    }
+
+    private fun stopSpeaking() {
+        textToSpeech?.stop()
+    }
+
+    private fun releaseRecognizer() {
+        val sr = speechRecognizer ?: return
+        speechRecognizer = null
+        try {
+            sr.cancel()
+            sr.destroy()
+        } catch (_: Throwable) {
+            // Safe teardown.
+        }
+    }
+
+    private fun stopOverlay() {
+        releaseRecognizer()
+        stopSpeaking()
+        overlayRoot?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        overlayRoot = null
+        expandedRow = null
+        reactorDot = null
+        statusText = null
+        transcriptText = null
+        micButton = null
+        layoutParams = null
+        _isRunning.value = false
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        releaseRecognizer()
+        textToSpeech?.stop()
+        textToSpeech?.shutdown()
+        textToSpeech = null
+        overlayRoot?.let { view ->
+            runCatching { windowManager.removeView(view) }
+        }
+        overlayRoot = null
+        _isRunning.value = false
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun makePillActionButton(label: String, bgHex: String, textHex: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.parseColor(textHex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor(bgHex))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun circleDrawable(hexColor: String): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.parseColor(hexColor))
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private class MiniReactorDotView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f
+        }
+        private var mode: ReactorMode = ReactorMode.IDLE
+        private var theme: ReactorTheme = ReactorTheme.CYAN
+        private var phase = 0f
+
+        private val ticker = object : Runnable {
+            override fun run() {
+                if (!isAttachedToWindow) return
+                phase += when (mode) {
+                    ReactorMode.IDLE -> 0.06f
+                    ReactorMode.LISTENING -> 0.16f
+                    ReactorMode.PROCESSING -> 0.22f
+                    ReactorMode.SPEAKING -> 0.19f
+                }
+                invalidate()
+                postDelayed(this, 33L)
+            }
+        }
+
+        fun updateVisual(newMode: ReactorMode, newTheme: ReactorTheme) {
+            mode = newMode
+            theme = newTheme
+            invalidate()
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            post(ticker)
+        }
+
+        override fun onDetachedFromWindow() {
+            removeCallbacks(ticker)
+            super.onDetachedFromWindow()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val maxR = minOf(cx, cy)
+            val pulse = 0.5f + 0.5f * sin(phase.toDouble()).toFloat()
+            val accent = if (theme == ReactorTheme.CYAN) Color.parseColor("#00E5FF") else Color.WHITE
+            val core = Color.WHITE
+
+            paint.shader = RadialGradient(
+                cx, cy, maxR,
+                intArrayOf(
+                    Color.argb((190 + 65 * pulse).toInt().coerceIn(0, 255), Color.red(accent), Color.green(accent), Color.blue(accent)),
+                    Color.argb(0, Color.red(accent), Color.green(accent), Color.blue(accent))
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, maxR, paint)
+
+            ringPaint.color = Color.argb((150 + 95 * pulse).toInt().coerceIn(0, 255), Color.red(accent), Color.green(accent), Color.blue(accent))
+            canvas.drawCircle(cx, cy, maxR * (0.52f + pulse * 0.12f), ringPaint)
+
+            paint.shader = null
+            paint.color = core
+            canvas.drawCircle(cx, cy, maxR * (0.26f + pulse * 0.08f), paint)
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "jarvis_now_bar"
+        private const val NOTIFICATION_ID = 2051
+        private const val ACTION_START = "com.jarvis.agent.action.NOW_BAR_START"
+        private const val ACTION_STOP = "com.jarvis.agent.action.NOW_BAR_STOP"
+        private const val ACTION_LISTEN = "com.jarvis.agent.action.NOW_BAR_LISTEN"
+        private const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        fun start(context: Context, autoListen: Boolean = false) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_AUTO_LISTEN, autoListen)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, JarvisNowBarService::class.java).apply { action = ACTION_STOP }
+            context.startService(intent)
+        }
+
+        fun triggerListen(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply { action = ACTION_LISTEN }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+}

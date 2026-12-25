@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.agent.agent.AppLanguage
+import com.jarvis.agent.agent.CommandAlias
+import com.jarvis.agent.agent.CommandAliasStore
 import com.jarvis.agent.agent.JarvisSession
 import com.jarvis.agent.agent.JarvisUiState
 import com.jarvis.agent.security.ApiKeyManager
@@ -11,6 +13,9 @@ import com.jarvis.agent.security.ApiKeyState
 import com.jarvis.agent.security.VerificationOutcome
 import com.jarvis.agent.security.VoiceLockState
 import com.jarvis.agent.security.VoiceVerifier
+import com.jarvis.agent.updater.AppUpdater
+import com.jarvis.agent.updater.ReleaseInfo
+import com.jarvis.agent.updater.UpdateStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,16 +26,53 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val session = JarvisSession.getInstance(application)
     private val voiceVerifier = VoiceVerifier.getInstance(application)
     private val apiKeyManager = ApiKeyManager.getInstance(application)
+    private val aliasStore = CommandAliasStore.getInstance(application)
+    private val appUpdater = AppUpdater.getInstance(application)
 
     val uiState: StateFlow<JarvisUiState> = session.uiState
     val voiceLockState: StateFlow<VoiceLockState> = voiceVerifier.state
     val apiKeyState: StateFlow<ApiKeyState> = apiKeyManager.state
+    val customAliases: StateFlow<List<CommandAlias>> = aliasStore.customAliases
+    val updateStatus: StateFlow<UpdateStatus> = appUpdater.status
+    val silentUpdateCheck: StateFlow<Boolean> = appUpdater.silentCheckOnLaunch
 
     private val _apiKeyValidating = MutableStateFlow(false)
     val apiKeyValidating: StateFlow<Boolean> = _apiKeyValidating.asStateFlow()
 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
+
+    fun addAlias(phrase: String, target: String) {
+        aliasStore.addAliasAsync(phrase, target)
+    }
+
+    fun removeAlias(phrase: String) {
+        aliasStore.removeAliasAsync(phrase)
+    }
+
+    fun setSilentUpdateCheck(enabled: Boolean) {
+        appUpdater.setSilentCheckOnLaunch(enabled)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            appUpdater.checkForUpdates(silent = silent)
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: ReleaseInfo) {
+        viewModelScope.launch {
+            appUpdater.downloadAndInstall(release)
+        }
+    }
+
+    fun installDownloadedUpdate(apkFile: java.io.File) {
+        appUpdater.launchInstaller(apkFile)
+    }
+
+    fun openReleasesPage() {
+        appUpdater.openReleasesPage()
+    }
 
     fun clearApiKeyFeedback() {
         _apiKeyFeedback.value = null

@@ -86,14 +86,29 @@ class GeminiAgentClient(
     }
 
     /**
-     * Records a locally executed FastCommandRouter action as compact plain text so follow-up
-     * requests like "turn it off" keep conversational context without wasting tool-call tokens.
+     * Records a locally executed FastCommandRouter action using proper structured
+     * functionCall / functionResponse parts (never bracketed text prefixes like [tool: ...])
+     * so Gemini never mimics fake bracketed tool-call text instead of invoking real tools.
      */
     suspend fun recordExternalTurn(
         userPrompt: String,
         toolRecord: ToolCallRecord,
         reply: String
     ) {
+        val parsedArgs = try {
+            json.parseToJsonElement(toolRecord.argsJson).jsonObject
+        } catch (_: Exception) {
+            buildJsonObject {}
+        }
+        val parsedResponse = try {
+            json.parseToJsonElement(toolRecord.rawResultJson).jsonObject
+        } catch (_: Exception) {
+            buildJsonObject {
+                put("success", toolRecord.success)
+                put("summary", toolRecord.resultSummary)
+            }
+        }
+
         val entries = listOf(
             buildJsonObject {
                 put("role", "user")
@@ -106,14 +121,36 @@ class GeminiAgentClient(
                 putJsonArray("parts") {
                     add(
                         buildJsonObject {
-                            put("text", "[${toolRecord.name}: ${toolRecord.resultSummary}] $reply")
+                            putJsonObject("functionCall") {
+                                put("name", toolRecord.name)
+                                put("args", parsedArgs)
+                            }
                         }
                     )
+                }
+            },
+            buildJsonObject {
+                put("role", "user")
+                putJsonArray("parts") {
+                    add(
+                        buildJsonObject {
+                            putJsonObject("functionResponse") {
+                                put("name", toolRecord.name)
+                                put("response", parsedResponse)
+                            }
+                        }
+                    )
+                }
+            },
+            buildJsonObject {
+                put("role", "model")
+                putJsonArray("parts") {
+                    add(buildJsonObject { put("text", reply) })
                 }
             }
         )
         historyMutex.withLock {
-            conversationHistory.addAll(entries)
+            conversationHistory.addAll(entries.map(::compactHistoricalContent))
             trimHistoryLocked()
         }
     }
@@ -193,11 +230,13 @@ class GeminiAgentClient(
             }
 
             if (functionCalls.isEmpty()) {
-                val finalText = parts.mapNotNull { part ->
+                val rawFinalText = parts.mapNotNull { part ->
                     val obj = part as? JsonObject ?: return@mapNotNull null
                     val isThought = obj["thought"]?.jsonPrimitive?.booleanOrNull == true
                     if (isThought) null else obj["text"]?.jsonPrimitive?.content
                 }.joinToString("\n").trim()
+
+                val finalText = LEAKED_TOOL_PREFIX_REGEX.replace(rawFinalText, "").trim()
 
                 val reply = finalText.ifBlank {
                     if (executedTools.isNotEmpty()) "Done." else "No text returned."
@@ -269,6 +308,96 @@ class GeminiAgentClient(
         )
     }
 
+    /**
+     * Single-shot ephemeral Gemini Vision analysis for in-memory screen captures.
+     * The JPEG Base64 payload is sent once and never persisted or added to chat history.
+     */
+    suspend fun analyzeScreenshot(
+        jpegBase64: String,
+        question: String,
+        language: AppLanguage = AppLanguage.AUTO_HINGLISH
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val activeKey = apiKeyProvider()?.trim().orEmpty()
+        if (activeKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No Gemini API key configured."))
+        }
+        val langNote = when (language) {
+            AppLanguage.HINDI_IN -> "Respond concisely in Hindi (Devanagari)."
+            AppLanguage.ENGLISH_IN -> "Respond concisely in crisp British butler English."
+            AppLanguage.AUTO_HINGLISH -> "Respond concisely in the same language as the user's question (English, Hindi, or Hinglish)."
+        }
+
+        try {
+            val payload = buildJsonObject {
+                putJsonArray("contents") {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            putJsonArray("parts") {
+                                add(
+                                    buildJsonObject {
+                                        put("text", "Answer this question about the attached phone screenshot clearly and briefly. $langNote\nQuestion: $question")
+                                    }
+                                )
+                                add(
+                                    buildJsonObject {
+                                        putJsonObject("inlineData") {
+                                            put("mimeType", "image/jpeg")
+                                            put("data", jpegBase64)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+                if (supportsThinkingLevel(model)) {
+                    putJsonObject("generationConfig") {
+                        putJsonObject("thinkingConfig") {
+                            put("thinkingLevel", DEFAULT_THINKING_LEVEL)
+                        }
+                    }
+                }
+            }
+
+            val requestBody = json.encodeToString(JsonObject.serializer(), payload)
+                .toRequestBody(JSON_MEDIA_TYPE)
+
+            val request = Request.Builder()
+                .url("$BASE_URL/$model:generateContent")
+                .addHeader("x-goog-api-key", activeKey)
+                .addHeader("Content-Type", "application/json")
+                .post(requestBody)
+                .build()
+
+            sharedHttpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("Vision HTTP ${response.code}: ${extractErrorMessage(rawBody)}")
+                    )
+                }
+                val root = json.parseToJsonElement(rawBody).jsonObject
+                val text = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("content")?.jsonObject
+                    ?.get("parts")?.jsonArray
+                    ?.mapNotNull { part ->
+                        val obj = part as? JsonObject ?: return@mapNotNull null
+                        if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) null
+                        else obj["text"]?.jsonPrimitive?.content
+                    }?.joinToString("\n")?.trim().orEmpty()
+
+                if (text.isBlank()) {
+                    Result.failure(IOException("Vision returned an empty description."))
+                } else {
+                    Result.success(LEAKED_TOOL_PREFIX_REGEX.replace(text, "").trim())
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun callGenerateContent(
         apiKey: String,
         contents: List<JsonObject>,
@@ -310,10 +439,17 @@ class GeminiAgentClient(
             sharedHttpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    if (response.code == 400 || response.code == 401 || response.code == 403) {
-                        throw GeminiAuthException(response.code, extractErrorMessage(rawBody))
+                    val errMsg = extractErrorMessage(rawBody)
+                    val looksLikeKeyError = response.code == 401 || response.code == 403 ||
+                        (response.code == 400 && (
+                            errMsg.contains("api key", ignoreCase = true) ||
+                                errMsg.contains("api_key", ignoreCase = true) ||
+                                errMsg.contains("invalid key", ignoreCase = true)
+                            ))
+                    if (looksLikeKeyError) {
+                        throw GeminiAuthException(response.code, errMsg)
                     }
-                    throw IOException("HTTP ${response.code}: ${extractErrorMessage(rawBody)}")
+                    throw IOException("HTTP ${response.code}: $errMsg")
                 }
                 if (rawBody.isBlank()) {
                     throw IOException("Empty response body from Gemini API.")
@@ -453,13 +589,16 @@ class GeminiAgentClient(
             appendLine("You are J.A.R.V.I.S. (JarvisAgent v${BuildConfig.VERSION_NAME}), modeled after Tony Stark's original AI butler. Local time: $now.")
             appendLine("Personality: calm, crisp, poised, subtly witty, and lightly dry in a classic British-butler manner. Use 'sir' naturally when fitting—never theatrical, cringey, or wordy. Be action-first: execute the command promptly, then confirm with understated elegance.")
             appendLine(languageDirective)
+            appendLine("NEVER output bracketed tool names like [global_action: ...] in your text response. Always invoke the actual declared function tool.")
             appendLine("Never claim Shizuku is offline or refuse a task because of earlier chat history. Always call the appropriate live Android API tool first, and only use Shizuku when a tool specifically requires elevated shell access.")
             appendLine("Always prefer direct open_settings_page intents over scrolling through the Settings app with Accessibility.")
-            appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app, set_glyph_light, set_glyph_pattern, show_battery_on_glyph) over run_shell_command.")
+            appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app, read_notifications, reply_notification, capture_and_analyze_screen, set_glyph_light, set_glyph_pattern, show_battery_on_glyph) over run_shell_command.")
+            appendLine("When the user asks 'what is on my screen?', 'read this image', or about visual content currently displayed, call capture_and_analyze_screen.")
+            appendLine("Use read_notifications to check recent messages/notifications and reply_notification to reply hands-free via RemoteInput.")
             appendLine("Use set_glyph_light, set_glyph_pattern, and show_battery_on_glyph for Nothing Phone (3a) back Glyph LED controls (gracefully reports unsupported on other phones).")
             appendLine("toggle_wifi, toggle_bluetooth, and set_private_dns automatically open the exact Android Settings panel when optional Shizuku isn't active; mention the opened panel clearly instead of saying Shizuku failed.")
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
-            appendLine("Use global_action LOCK_SCREEN for 'lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
+            appendLine("Use global_action LOCK_SCREEN for 'lockdown/lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
             appendLine("Be honest if a standard permission (like Contacts) or Accessibility is not enabled yet and point the user to the Setup button.")
             append("Keep final replies very brief, razor-sharp, and natural for speech.")
         }
@@ -925,6 +1064,49 @@ class GeminiAgentClient(
                 )
                 add(
                     declareFunction(
+                        name = "capture_and_analyze_screen",
+                        description = "Take an in-memory screenshot (Android 11+ AccessibilityService) and analyze what is visually shown on the user's screen with Gemini Vision. Bitmap is discarded immediately after analysis.",
+                        properties = buildJsonObject {
+                            putJsonObject("question") {
+                                put("type", "STRING")
+                                put("description", "What the user wants to know about the current screen.")
+                            }
+                        },
+                        required = listOf("question")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "read_notifications",
+                        description = "Read the latest 15 notifications from the in-memory ring buffer (optional filter by app name or sender). Requires Notification Access.",
+                        properties = buildJsonObject {
+                            putJsonObject("app_or_sender") {
+                                put("type", "STRING")
+                                put("description", "Optional filter such as 'WhatsApp', 'Telegram', 'Mom', or leave empty for all recent notifications.")
+                            }
+                        },
+                        required = emptyList()
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "reply_notification",
+                        description = "Send a hands-free reply to a recent active notification using Android RemoteInput. Requires Notification Access.",
+                        properties = buildJsonObject {
+                            putJsonObject("sender") {
+                                put("type", "STRING")
+                                put("description", "Sender name, title, or app label to reply to.")
+                            }
+                            putJsonObject("reply_text") {
+                                put("type", "STRING")
+                                put("description", "Exact reply message text to send.")
+                            }
+                        },
+                        required = listOf("sender", "reply_text")
+                    )
+                )
+                add(
+                    declareFunction(
                         name = "run_shell_command",
                         description = "Optional power-user tool: execute a non-destructive ADB shell command via Shizuku (UID 2000). Only use when no native Android API tool can handle the request.",
                         properties = buildJsonObject {
@@ -951,8 +1133,10 @@ class GeminiAgentClient(
         putJsonObject("parameters") {
             put("type", "OBJECT")
             put("properties", properties)
-            putJsonArray("required") {
-                required.forEach { add(JsonPrimitive(it)) }
+            if (required.isNotEmpty()) {
+                putJsonArray("required") {
+                    required.forEach { add(JsonPrimitive(it)) }
+                }
             }
         }
     }
@@ -969,6 +1153,7 @@ class GeminiAgentClient(
         private const val MAX_HISTORY_TURNS = 6
         private const val MAX_HISTORICAL_TOOL_JSON_CHARS = 320
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val LEAKED_TOOL_PREFIX_REGEX = Regex("^\\s*\\[\\s*[a-zA-Z0-9_]+\\s*:[^\\]]*\\]\\s*")
 
         // Shared persistent OkHttpClient with HTTP/2 connection pooling and tight timeouts.
         private val sharedHttpClient: OkHttpClient by lazy {

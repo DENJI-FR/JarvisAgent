@@ -26,13 +26,24 @@ data class FastRouteResult(
  * timers, flashlight, navigation, open app) plus Wi-Fi/Bluetooth/Private DNS with automatic
  * Settings panel fallback when optional Shizuku isn't active.
  */
-class FastCommandRouter(private val toolExecutor: ToolExecutor) {
+class FastCommandRouter(
+    private val toolExecutor: ToolExecutor,
+    private val aliasStore: CommandAliasStore? = null
+) {
 
     private val prettyJson = Json { prettyPrint = true }
 
     suspend fun tryExecute(
         rawInput: String,
         onToolCompleted: (ToolCallRecord) -> Unit = {}
+    ): FastRouteResult? {
+        return tryExecuteInternal(rawInput, onToolCompleted, aliasDepth = 0)
+    }
+
+    private suspend fun tryExecuteInternal(
+        rawInput: String,
+        onToolCompleted: (ToolCallRecord) -> Unit,
+        aliasDepth: Int
     ): FastRouteResult? {
         val candidate = stripLeadingWakePhrase(rawInput)
             .trim()
@@ -41,12 +52,26 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
 
         if (candidate.isEmpty() || candidate.length > MAX_LOCAL_LENGTH) return null
         val lower = candidate.lowercase()
+        val replyLang = detectReplyStyle(candidate)
+
+        // Handle teaching/forgetting/listing custom phrase aliases directly in 0ms.
+        if (aliasDepth == 0 && aliasStore != null) {
+            handleAliasCommand(candidate, lower, replyLang, onToolCompleted)?.let { return it }
+            val mappedTarget = aliasStore.resolve(lower)
+            if (mappedTarget != null) {
+                val targetToRun = if (mappedTarget.equals("GLOBAL_ACTION_LOCK_SCREEN", ignoreCase = true)) {
+                    "lockdown"
+                } else {
+                    mappedTarget
+                }
+                return tryExecuteInternal(targetToRun, onToolCompleted, aliasDepth + 1)
+            }
+        }
 
         if (COMPOUND_REGEX.containsMatchIn(lower)) {
             return null
         }
 
-        val replyLang = detectReplyStyle(candidate)
         val match = matchDirectCommand(lower, replyLang) ?: return null
         val result = toolExecutor.execute(match.toolName, match.args)
 
@@ -68,6 +93,84 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             toolCall = record,
             success = result.success
         )
+    }
+
+    private suspend fun handleAliasCommand(
+        original: String,
+        lower: String,
+        style: ReplyStyle,
+        onToolCompleted: (ToolCallRecord) -> Unit
+    ): FastRouteResult? {
+        val store = aliasStore ?: return null
+
+        if (LIST_ALIASES_REGEX.matches(lower)) {
+            store.initialize()
+            val customs = store.customAliases.value
+            val summary = if (customs.isEmpty()) {
+                "Built-in: lockdown, lock screen, turn off screen, screen band karo, lock phone → LOCK_SCREEN. Add your own in HUD or say: \"when I say bedtime do lockdown\"."
+            } else {
+                val list = customs.joinToString("\n") { "• \"${it.phrase}\" → \"${it.targetCommand}\"" }
+                "Custom aliases:\n$list\n\nBuilt-in lock phrases also map to LOCK_SCREEN."
+            }
+            val record = ToolCallRecord(
+                name = "list_aliases",
+                argsJson = "{}",
+                resultSummary = "${customs.size} custom alias(es)",
+                rawResultJson = "{\"customCount\": ${customs.size}}",
+                success = true
+            )
+            onToolCompleted(record)
+            return FastRouteResult(reply = summary, toolCall = record, success = true)
+        }
+
+        val addMatch = ALIAS_TEACH_EN_REGEX.matchEntire(original)
+            ?: ALIAS_TEACH_EQ_REGEX.matchEntire(original)
+            ?: ALIAS_TEACH_HI_REGEX.matchEntire(original)
+        if (addMatch != null) {
+            val phrase = addMatch.groupValues[1].trim().trim('"', '\'')
+            val target = addMatch.groupValues[2].trim().trim('"', '\'')
+            val saved = store.addAlias(phrase, target)
+            val reply = if (saved) {
+                when (style) {
+                    ReplyStyle.HINDI -> "सेट कर दिया, सर। अब \"$phrase\" बोलने पर \"$target\" चलेगा।"
+                    ReplyStyle.HINGLISH -> "Alias save kar diya, sir. Ab \"$phrase\" bolne pe \"$target\" chalega."
+                    ReplyStyle.ENGLISH -> "Noted, sir. \"$phrase\" will now trigger \"$target\"."
+                }
+            } else {
+                "Couldn't save that alias — please provide distinct phrase and action."
+            }
+            val record = ToolCallRecord(
+                name = "save_alias",
+                argsJson = "{\"phrase\": \"$phrase\", \"target\": \"$target\"}",
+                resultSummary = if (saved) "Saved \"$phrase\" → \"$target\"" else "Invalid alias",
+                rawResultJson = "{\"success\": $saved}",
+                success = saved
+            )
+            onToolCompleted(record)
+            return FastRouteResult(reply = reply, toolCall = record, success = saved)
+        }
+
+        val removeMatch = ALIAS_DELETE_REGEX.matchEntire(original)
+        if (removeMatch != null) {
+            val phrase = removeMatch.groupValues[1].trim().trim('"', '\'')
+            val removed = store.removeAlias(phrase)
+            val reply = if (removed) {
+                "Alias \"$phrase\" removed, sir."
+            } else {
+                "No custom alias found for \"$phrase\"."
+            }
+            val record = ToolCallRecord(
+                name = "remove_alias",
+                argsJson = "{\"phrase\": \"$phrase\"}",
+                resultSummary = if (removed) "Removed \"$phrase\"" else "Alias not found",
+                rawResultJson = "{\"success\": $removed}",
+                success = removed
+            )
+            onToolCompleted(record)
+            return FastRouteResult(reply = reply, toolCall = record, success = removed)
+        }
+
+        return null
     }
 
     private fun detectReplyStyle(text: String): ReplyStyle {
@@ -718,7 +821,26 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             "^(?:(?:open|show|pull\\s+down)\\s+(?:the\\s+)?quick\\s+settings|quick\\s+settings(?:\\s+kholo)?)$"
         )
         private val LOCK_SCREEN_REGEX = Regex(
-            "^(?:lock(?:\\s+my|\\s+the)?\\s+(?:phone|screen|device)|turn\\s+off(?:\\s+my|\\s+the)?\\s+screen|screen\\s+(?:off|lock\\s+karo|band\\s+karo)|phone\\s+lock\\s+karo|फोन\\s+लॉक\\s+करो|स्क्रीन\\s+बंद\\s+करो)$"
+            "^(?:lockdown|lock\\s*down|initiate\\s+lockdown|activate\\s+lockdown|lock(?:\\s+my|\\s+the)?\\s+(?:phone|screen|device)|turn\\s+off(?:\\s+my|\\s+the)?\\s+screen|screen\\s+(?:off|lock\\s+karo|band\\s+karo)|phone\\s+lock\\s+karo|फोन\\s+लॉक\\s+करो|स्क्रीन\\s+बंद\\s+करो|लॉकडाउन)$"
+        )
+        private val LIST_ALIASES_REGEX = Regex(
+            "^(?:list|show)(?:\\s+my)?\\s+aliases$|^my\\s+aliases$"
+        )
+        private val ALIAS_TEACH_EN_REGEX = Regex(
+            "^(?:when\\s+i\\s+say|whenever\\s+i\\s+say|remember\\s+alias)\\s+(.+?)\\s+(?:do|run|mean|as|trigger)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        private val ALIAS_TEACH_EQ_REGEX = Regex(
+            "^alias\\s+(.+?)\\s*(?:=|->|→|as|to)\\s*(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        private val ALIAS_TEACH_HI_REGEX = Regex(
+            "^jab\\s+main\\s+(.+?)\\s+bolu(?:n)?\\s+(?:to|toh)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        private val ALIAS_DELETE_REGEX = Regex(
+            "^(?:forget|remove|delete)\\s+alias\\s+(.+)$",
+            RegexOption.IGNORE_CASE
         )
         private val POWER_MENU_REGEX = Regex(
             "^(?:open(?:\\s+the)?\\s+power\\s+menu|power\\s+menu(?:\\s+kholo)?|turn\\s+(?:off\\s+my\\s+phone|my\\s+phone\\s+off)|power\\s+off|shut\\s+down(?:\\s+my\\s+phone)?|phone\\s+(?:band\\s+karo|switch\\s+off\\s+karo)|फोन\\s+बंद\\s+करो)$"
@@ -738,7 +860,8 @@ class FastCommandRouter(private val toolExecutor: ToolExecutor) {
             "battery settings", "battery saver", "apps settings", "app settings",
             "accessibility", "accessibility settings", "network settings",
             "private dns settings", "glyph", "glyph light", "glyph lights",
-            "back light", "glyph torch", "नोटिफिकेशन", "बैटरी"
+            "back light", "glyph torch", "lockdown", "lock screen", "lock phone",
+            "turn off screen", "screen band karo", "aliases", "नोटिफिकेशन", "बैटरी", "लॉकडाउन"
         )
     }
 }

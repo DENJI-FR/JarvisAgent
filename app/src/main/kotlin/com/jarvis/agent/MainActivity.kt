@@ -46,6 +46,8 @@ import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ArcReactorWallpaperService
 import com.jarvis.agent.service.JarvisAccessibilityService
+import com.jarvis.agent.service.JarvisNotificationListener
+import com.jarvis.agent.service.JarvisNowBarService
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
@@ -127,6 +129,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         JarvisSession.getInstance(this).prewarm()
         textToSpeech = TextToSpeech(this, this)
 
+        if (viewModel.silentUpdateCheck.value) {
+            viewModel.checkForUpdates(silent = true)
+        }
+        if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
+            window.decorView.post {
+                if (hasMicPermission()) startPushToTalkWithOptionalVoiceLock()
+            }
+        }
+
         setContent {
             JarvisTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -134,9 +145,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val apiKeyState by viewModel.apiKeyState.collectAsStateWithLifecycle()
                 val apiKeyValidating by viewModel.apiKeyValidating.collectAsStateWithLifecycle()
                 val apiKeyFeedback by viewModel.apiKeyFeedback.collectAsStateWithLifecycle()
+                val customAliases by viewModel.customAliases.collectAsStateWithLifecycle()
+                val updateStatus by viewModel.updateStatus.collectAsStateWithLifecycle()
+                val silentUpdateCheck by viewModel.silentUpdateCheck.collectAsStateWithLifecycle()
                 val voiceSettings by voiceSettingsStore.settings.collectAsStateWithLifecycle()
                 val reactorTheme by ArcReactorState.theme.collectAsStateWithLifecycle()
                 val reactorMode by ArcReactorState.mode.collectAsStateWithLifecycle()
+                val reactorChatOpacity by ArcReactorState.chatOpacity.collectAsStateWithLifecycle()
+                val nowBarRunning by JarvisNowBarService.isRunning.collectAsStateWithLifecycle()
+                val notifSnapshot by JarvisNotificationListener.snapshot.collectAsStateWithLifecycle()
                 val glyphStatus by glyphController.status.collectAsStateWithLifecycle()
                 val glyphPattern by glyphController.activePattern.collectAsStateWithLifecycle()
                 val glyphNote by glyphController.lastNote.collectAsStateWithLifecycle()
@@ -156,6 +173,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 var enabledInSettings by remember {
                     mutableStateOf(JarvisAccessibilityService.isEnabledInSettings(this@MainActivity))
                 }
+                var overlayGranted by remember {
+                    mutableStateOf(Settings.canDrawOverlays(this@MainActivity))
+                }
+                var notifListenerEnabled by remember {
+                    mutableStateOf(JarvisNotificationListener.isEnabledInSettings(this@MainActivity))
+                }
                 var shizukuInstalled by remember {
                     mutableStateOf(isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME))
                 }
@@ -165,6 +188,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             enabledInSettings = JarvisAccessibilityService.isEnabledInSettings(this@MainActivity)
+                            overlayGranted = Settings.canDrawOverlays(this@MainActivity)
+                            notifListenerEnabled = JarvisNotificationListener.isEnabledInSettings(this@MainActivity)
                             shizukuInstalled = isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME)
                             permissionsRevision.intValue++
                             shizukuManager.refreshStatus()
@@ -275,6 +300,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             availableVoices = availableVoices,
                             reactorTheme = reactorTheme,
                             reactorMode = reactorMode,
+                            reactorChatOpacity = reactorChatOpacity,
+                            nowBarRunning = nowBarRunning,
+                            overlayPermissionGranted = overlayGranted,
+                            notifListenerEnabled = notifListenerEnabled,
+                            notifCachedCount = notifSnapshot.size,
+                            customAliases = customAliases,
+                            updateStatus = updateStatus,
+                            silentUpdateCheck = silentUpdateCheck,
                             glyphSupported = glyphController.isSupportedDevice,
                             glyphStatus = glyphStatus,
                             glyphActivePattern = glyphPattern,
@@ -328,7 +361,19 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             onReactorThemeChange = { newTheme ->
                                 ArcReactorState.setTheme(this@MainActivity, newTheme)
                             },
+                            onReactorOpacityChange = { newOpacity ->
+                                ArcReactorState.setChatOpacity(this@MainActivity, newOpacity)
+                            },
                             onSetWallpaperClick = ::launchArcReactorWallpaperPicker,
+                            onNowBarToggle = ::handleNowBarToggle,
+                            onOpenNotificationAccess = ::openNotificationAccessSettings,
+                            onAddAlias = viewModel::addAlias,
+                            onRemoveAlias = viewModel::removeAlias,
+                            onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onSilentUpdateCheckChange = viewModel::setSilentUpdateCheck,
+                            onDownloadUpdate = viewModel::downloadAndInstallUpdate,
+                            onInstallUpdate = viewModel::installDownloadedUpdate,
+                            onOpenReleasesPage = viewModel::openReleasesPage,
                             onGlyphPatternClick = { pattern, brightness ->
                                 val res = if (brightness != null && (pattern == "torch" || pattern == "on")) {
                                     glyphController.setLightState("on", brightness)
@@ -345,6 +390,52 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_LISTEN, false)) {
+            if (hasMicPermission()) {
+                startPushToTalkWithOptionalVoiceLock()
+            } else {
+                pendingMicAction = PendingMicAction.PUSH_TO_TALK
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    private fun handleNowBarToggle(enable: Boolean) {
+        if (!enable) {
+            JarvisNowBarService.stop(this)
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(intent)
+            } catch (_: Exception) {
+                viewModel.postSystemNote("Allow 'Display over other apps' in Settings to enable the Now Bar pill.")
+            }
+            return
+        }
+        JarvisNowBarService.start(this, autoListen = false)
+    }
+
+    private fun openNotificationAccessSettings() {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            viewModel.postSystemNote("Open Notification Access in Android Settings to enable JarvisAgent Notifications.")
         }
     }
 
@@ -789,6 +880,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     companion object {
+        const val EXTRA_AUTO_LISTEN = "com.jarvis.agent.extra.AUTO_LISTEN"
         private const val TTS_SPEECH_RATE = 1.1f
     }
 }

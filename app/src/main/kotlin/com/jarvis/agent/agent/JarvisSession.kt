@@ -68,9 +68,10 @@ class JarvisSession private constructor(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val apiKeyManager = ApiKeyManager.getInstance(context.applicationContext)
+    private val aliasStore = CommandAliasStore.getInstance(context.applicationContext)
     private val glyphController = GlyphController.getInstance(context.applicationContext)
     private val toolExecutor = ToolExecutor(context.applicationContext, glyphController = glyphController)
-    private val fastRouter = FastCommandRouter(toolExecutor)
+    private val fastRouter = FastCommandRouter(toolExecutor, aliasStore = aliasStore)
     private val agentClient = GeminiAgentClient(
         apiKeyProvider = apiKeyManager::getApiKey,
         toolExecutor = toolExecutor
@@ -86,6 +87,9 @@ class JarvisSession private constructor(context: Context) {
     private var activeJob: Job? = null
 
     init {
+        toolExecutor.screenVisionAnalyzer = { jpegBase64, question ->
+            agentClient.analyzeScreenshot(jpegBase64, question, _uiState.value.selectedLanguage)
+        }
         scope.launch {
             apiKeyManager.state.collect { keyState ->
                 _uiState.update { it.copy(apiKeyConfigured = keyState.hasKey) }
@@ -96,6 +100,7 @@ class JarvisSession private constructor(context: Context) {
     fun prewarm() {
         scope.launch {
             apiKeyManager.initialize()
+            aliasStore.initialize()
             agentClient.prewarmConnection()
         }
     }
