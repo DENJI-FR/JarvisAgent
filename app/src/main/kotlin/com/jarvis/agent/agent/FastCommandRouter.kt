@@ -17,14 +17,15 @@ data class FastRouteMatch(
 data class FastRouteResult(
     val reply: String,
     val toolCall: ToolCallRecord,
-    val success: Boolean
+    val success: Boolean,
+    val silent: Boolean = false,
+    val openDiagnosticScan: Boolean = false
 )
 
 /**
  * Zero-latency local command matcher for common English, Hinglish, and Hindi phrases.
- * Covers everyday non-Shizuku Android APIs first (battery, contacts count, volume, media,
- * timers, flashlight, navigation, open app) plus Wi-Fi/Bluetooth/Private DNS with automatic
- * Settings panel fallback when optional Shizuku isn't active.
+ * Covers Stark Mark-Series Protocols, Diagnostic Scan trigger, custom DataStore aliases,
+ * everyday non-Shizuku Android APIs, Glyph controls, and Settings panel fallbacks.
  */
 class FastCommandRouter(
     private val toolExecutor: ToolExecutor,
@@ -40,12 +41,27 @@ class FastCommandRouter(
         return tryExecuteInternal(rawInput, onToolCompleted, aliasDepth = 0)
     }
 
+    /**
+     * Checks all SpeechRecognizer candidates (up to 5) so Indian English / Hinglish
+     * phonetic near-misses still resolve instantaneously at 0ms.
+     */
+    suspend fun tryExecuteCandidates(
+        candidates: List<String>,
+        onToolCompleted: (ToolCallRecord) -> Unit = {}
+    ): FastRouteResult? {
+        for (candidate in candidates.take(5)) {
+            val hit = tryExecuteInternal(candidate, onToolCompleted, aliasDepth = 0)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
     private suspend fun tryExecuteInternal(
         rawInput: String,
         onToolCompleted: (ToolCallRecord) -> Unit,
         aliasDepth: Int
     ): FastRouteResult? {
-        val candidate = stripLeadingWakePhrase(rawInput)
+        val candidate = normalizePhoneticAliases(stripLeadingWakePhrase(rawInput))
             .trim()
             .trimEnd('.', '!', ',', ';', '?', '।')
             .trim()
@@ -53,6 +69,24 @@ class FastCommandRouter(
         if (candidate.isEmpty() || candidate.length > MAX_LOCAL_LENGTH) return null
         val lower = candidate.lowercase()
         val replyLang = detectReplyStyle(candidate)
+
+        // Handle "Scan this" / "Diagnostic scan" voice trigger instantaneously.
+        if (SCAN_THIS_REGEX.matches(lower)) {
+            val record = ToolCallRecord(
+                name = "diagnostic_scan",
+                argsJson = "{}",
+                resultSummary = "Launching Diagnostic Scan HUD",
+                rawResultJson = "{\"success\": true}",
+                success = true
+            )
+            onToolCompleted(record)
+            return FastRouteResult(
+                reply = "Opening Diagnostic Scan HUD, sir.",
+                toolCall = record,
+                success = true,
+                openDiagnosticScan = true
+            )
+        }
 
         // Handle teaching/forgetting/listing custom phrase aliases directly in 0ms.
         if (aliasDepth == 0 && aliasStore != null) {
@@ -91,7 +125,8 @@ class FastCommandRouter(
         return FastRouteResult(
             reply = match.formatReply(result),
             toolCall = record,
-            success = result.success
+            success = result.success,
+            silent = result.silent
         )
     }
 
@@ -180,6 +215,7 @@ class FastCommandRouter(
     }
 
     private fun matchDirectCommand(lower: String, style: ReplyStyle): FastRouteMatch? {
+        matchStarkProtocol(lower, style)?.let { return it }
         matchBattery(lower, style)?.let { return it }
         matchContactCount(lower, style)?.let { return it }
         matchVolume(lower, style)?.let { return it }
@@ -252,6 +288,50 @@ class FastCommandRouter(
         return null
     }
 
+    private fun matchStarkProtocol(lower: String, style: ReplyStyle): FastRouteMatch? {
+        val spec = when {
+            HOUSE_PARTY_REGEX.matches(lower) -> "house_party" to Triple(
+                "House Party Protocol engaged, sir. Brightness boosted, volume maxed, and music incoming.",
+                "House Party Protocol shuru, sir! Brightness aur volume full—mahaul garam hone wala hai.",
+                "हाउस पार्टी प्रोटोकॉल चालू, सर! ब्राइटनेस और वॉल्यूम फुल, म्यूज़िक तैयार है।"
+            )
+            CLEAN_SLATE_REGEX.matches(lower) -> "clean_slate" to Triple(
+                "Clean Slate Protocol complete, sir. All quiet on the Stark front.",
+                "Clean Slate done, sir—sab band karke screen surakshit lock kar di hai.",
+                "क्लीन स्लेट पूरा, सर—सब बंद करके स्क्रीन सुरक्षित लॉक कर दी है।"
+            )
+            BARN_DOOR_REGEX.matches(lower) -> "barn_door" to Triple(
+                "Barn Door Protocol sealed silently, sir. Mic cut, audio muted.",
+                "Barn Door chalu (silent), sir. Mic band aur sound mute—poori privacy.",
+                "बार्न डोर प्रोटोकॉल चालू (साइलेंट), सर। माइक बंद और ऑडियो म्यूट।"
+            )
+            VERONICA_REGEX.matches(lower) -> "veronica" to Triple(
+                "Veronica deployed, sir. SOS beacon active and emergency draft prepared.",
+                "Veronica active hai, sir. SOS blink aur emergency draft khol diya hai.",
+                "वेरोनिका प्रोटोकॉल चालू, सर। SOS सिग्नल और इमरजेंसी ड्राफ्ट तैयार है।"
+            )
+            else -> return null
+        }
+
+        val (protocolId, labels) = spec
+        val (en, hinglish, hi) = labels
+        return FastRouteMatch(
+            toolName = "execute_stark_protocol",
+            args = buildJsonObject { put("protocol", protocolId) },
+            formatReply = { res ->
+                if (res.success) {
+                    when (style) {
+                        ReplyStyle.ENGLISH -> en
+                        ReplyStyle.HINGLISH -> hinglish
+                        ReplyStyle.HINDI -> hi
+                    }
+                } else {
+                    res.output.errorText() ?: "Protocol $protocolId encountered a hiccup, sir."
+                }
+            }
+        )
+    }
+
     private fun matchBattery(lower: String, style: ReplyStyle): FastRouteMatch? {
         if (!BATTERY_REGEX.matches(lower)) return null
         return FastRouteMatch(
@@ -259,26 +339,45 @@ class FastCommandRouter(
             args = buildJsonObject {},
             formatReply = { res ->
                 if (!res.success) {
-                    res.output.errorText() ?: "Couldn't read battery status."
+                    res.output.errorText() ?: "Couldn't read battery telemetry right now, sir."
                 } else {
                     val pct = res.output["percentage"]?.jsonPrimitive?.intOrNull ?: 0
                     val charging = res.output["isCharging"]?.jsonPrimitive?.booleanOrNull == true
                     val temp = res.output["temperatureCelsius"]?.jsonPrimitive?.content
                     when (style) {
                         ReplyStyle.HINDI -> {
-                            val state = if (charging) "चार्ज हो रही है" else "चार्ज नहीं हो रही है"
+                            val state = if (charging) "चार्जिंग पर है" else "बैटरी मोड पर है"
                             val tempPart = temp?.let { ", तापमान ${it}°C" }.orEmpty()
-                            "बैटरी $pct% है ($state$tempPart)।"
+                            listOf(
+                                "बैटरी अभी $pct% पर आराम से चल रही है, सर ($state$tempPart)।",
+                                "पावर कोर $pct% है, सर ($state$tempPart)—फिलहाल चिंता की कोई बात नहीं।"
+                            ).random()
                         }
                         ReplyStyle.HINGLISH -> {
-                            val state = if (charging) "charging pe hai" else "charging pe nahi hai"
+                            val state = if (charging) "charging pe hai" else "unplugged hai"
                             val tempPart = temp?.let { ", temp ${it}°C" }.orEmpty()
-                            "Battery $pct% hai ($state$tempPart)."
+                            if (pct >= 60) {
+                                "Sitting comfortably at $pct% battery, sir ($state$tempPart)—kaafi juice bacha hai aaj ke plans ke liye."
+                            } else if (pct >= 25) {
+                                "Battery $pct% hai, sir ($state$tempPart). Abhi solid chalega, par charger nazar mein rakhna."
+                            } else {
+                                "Heads up, sir—battery sirf $pct% bachi hai ($state$tempPart). Arc reactor thoda bhookha lag raha hai!"
+                            }
                         }
                         ReplyStyle.ENGLISH -> {
-                            val state = if (charging) "charging" else "not charging"
+                            val state = if (charging) "charging" else "on battery"
                             val tempPart = temp?.let { ", ${it}°C" }.orEmpty()
-                            "Battery is at $pct% ($state$tempPart)."
+                            when {
+                                pct >= 70 -> listOf(
+                                    "Sitting comfortably at $pct percent, sir ($state$tempPart). Plenty of juice left for whatever chaos you have planned.",
+                                    "Power reserves at a healthy $pct percent, sir ($state$tempPart). Ready for overtime."
+                                ).random()
+                                pct >= 25 -> listOf(
+                                    "Currently at $pct percent, sir ($state$tempPart). Enough to keep us dangerous for a while.",
+                                    "Battery stands at $pct percent, sir ($state$tempPart). Smooth sailing—for now."
+                                ).random()
+                                else -> "Down to $pct percent, sir ($state$tempPart). Might I gently suggest finding a wall outlet before we go dark?"
+                            }
                         }
                     }
                 }
@@ -572,13 +671,48 @@ class FastCommandRouter(
 
     private fun matchGlobalAction(lower: String, style: ReplyStyle): FastRouteMatch? {
         val action = when {
-            BACK_REGEX.matches(lower) -> "BACK" to Triple("Going back.", "Wapas ja raha hoon.", "वापस जा रहे हैं।")
-            HOME_REGEX.matches(lower) -> "HOME" to Triple("Going home.", "Home screen pe ja raha hoon.", "होम स्क्रीन पर जा रहे हैं।")
-            NOTIFICATIONS_REGEX.matches(lower) -> "NOTIFICATIONS" to Triple("Opening notifications.", "Notifications khol raha hoon.", "नोटिफिकेशन खोल रहे हैं।")
-            RECENTS_REGEX.matches(lower) -> "RECENTS" to Triple("Opening recent apps.", "Recent apps khol raha hoon.", "रीसेंट ऐप्स खोल रहे हैं।")
-            QUICK_SETTINGS_REGEX.matches(lower) -> "QUICK_SETTINGS" to Triple("Opening quick settings.", "Quick settings khol raha hoon.", "क्विक सेटिंग्स खोल रहे हैं।")
-            LOCK_SCREEN_REGEX.matches(lower) -> "LOCK_SCREEN" to Triple("Locking your screen.", "Screen lock kar raha hoon.", "स्क्रीन लॉक कर रहे हैं।")
-            POWER_MENU_REGEX.matches(lower) -> "POWER_DIALOG" to Triple("Opening the power menu.", "Power menu khol raha hoon.", "पावर मेनू खोल रहे हैं।")
+            BACK_REGEX.matches(lower) -> "BACK" to Triple(
+                listOf("Stepping back, sir.", "Rewinding one screen for you, sir.").random(),
+                "Wapas ja raha hoon, sir—ek kadam peeche.",
+                "एक कदम पीछे जा रहे हैं, सर।"
+            )
+            HOME_REGEX.matches(lower) -> "HOME" to Triple(
+                listOf("Returning to home base, sir.", "Back to the launchpad, sir.").random(),
+                "Home screen pe wapas, sir—base camp safe hai.",
+                "होम स्क्रीन पर वापस आ गए हैं, सर।"
+            )
+            NOTIFICATIONS_REGEX.matches(lower) -> "NOTIFICATIONS" to Triple(
+                listOf("Pulling down your briefing tray, sir.", "Let's see who's demanding your attention, sir.").random(),
+                "Notifications khol raha hoon, sir—dekhte hain kaun yaad kar raha hai.",
+                "नोटिफिकेशन ट्रे खोल रहे हैं, सर।"
+            )
+            RECENTS_REGEX.matches(lower) -> "RECENTS" to Triple(
+                listOf("Bringing up your active apps, sir.", "Displaying recent workspaces, sir.").random(),
+                "Recent apps saamne hain, sir.",
+                "रीसेंट ऐप्स खोल दिए हैं, सर।"
+            )
+            QUICK_SETTINGS_REGEX.matches(lower) -> "QUICK_SETTINGS" to Triple(
+                listOf("Quick settings at your fingertips, sir.", "Opening the control deck, sir.").random(),
+                "Quick settings khol diya, sir—command deck ready hai.",
+                "क्विक सेटिंग्स कंट्रोल खोल दिए हैं, सर।"
+            )
+            LOCK_SCREEN_REGEX.matches(lower) -> "LOCK_SCREEN" to Triple(
+                listOf(
+                    "Sealing the screen, sir. Your digital fortress is secure.",
+                    "Lockdown engaged, sir. No prying eyes on my watch.",
+                    "Screen locked tight, sir. Rest easy."
+                ).random(),
+                listOf(
+                    "Screen lock kar raha hoon, sir—aapki digital privacy ab Stark-level surakshit hai.",
+                    "Lockdown active, sir. Phone ab poori tarah vault mein hai."
+                ).random(),
+                "स्क्रीन लॉक कर रहे हैं, सर—आपकी प्राइवेसी अब पूरी तरह सुरक्षित है।"
+            )
+            POWER_MENU_REGEX.matches(lower) -> "POWER_DIALOG" to Triple(
+                listOf("Power menu summoned, sir. Handle with care.", "Bringing up shutdown options, sir.").random(),
+                "Power menu khol diya hai, sir—dhyan se chunna.",
+                "पावर मेनू खोल दिया है, सर।"
+            )
             else -> return null
         }
 
@@ -594,7 +728,7 @@ class FastCommandRouter(
                         ReplyStyle.HINDI -> hi
                     }
                 } else {
-                    res.output.errorText() ?: "Couldn't run ${action.first}. Enable Accessibility Service in Setup."
+                    res.output.errorText() ?: "Couldn't run ${action.first}. Enable Accessibility Service in Setup, sir."
                 }
             }
         )
@@ -620,18 +754,25 @@ class FastCommandRouter(
             formatReply = { res ->
                 val resolved = res.output["appName"]?.jsonPrimitive?.content ?: appName
                 when (effectiveStyle) {
-                    ReplyStyle.HINDI -> "$resolved खोल रहे हैं।"
-                    ReplyStyle.HINGLISH -> "$resolved khol raha hoon."
-                    ReplyStyle.ENGLISH -> "Opening $resolved."
+                    ReplyStyle.HINDI -> "$resolved खोल रहे हैं, सर। बताइए आगे क्या हुक्म है।"
+                    ReplyStyle.HINGLISH -> listOf(
+                        "$resolved khol raha hoon, sir—aapka session ready hai.",
+                        "Cueing up $resolved, sir. Kaam karna hai ya thoda timepass?"
+                    ).random()
+                    ReplyStyle.ENGLISH -> listOf(
+                        "Cueing up $resolved, sir. Shall I prepare the workshop playlist, or are we pretending to be productive today?",
+                        "Launching $resolved right away, sir. Try not to get too distracted.",
+                        "$resolved is up and running, sir. All yours."
+                    ).random()
                 }
             }
         )
     }
 
     private fun settingsPanelReply(labelEn: String, labelHi: String, style: ReplyStyle): String = when (style) {
-        ReplyStyle.HINDI -> "$labelHi सेटिंग्स खोल दी हैं ताकि आप इसे सीधे बदल सकें (साइलेंट टॉगल के लिए Shizuku वैकल्पिक है)।"
-        ReplyStyle.HINGLISH -> "$labelEn settings khol diya hai — yahan se seedha toggle kar lo (Shizuku sirf silent toggle ke liye optional hai)."
-        ReplyStyle.ENGLISH -> "Opened $labelEn settings so you can toggle it directly (Shizuku is optional for silent toggles)."
+        ReplyStyle.HINDI -> "$labelHi सेटिंग्स खोल दी हैं, सर—सीधे यहीं से बदल लीजिए (साइलेंट टॉगल के लिए Shizuku वैकल्पिक है)।"
+        ReplyStyle.HINGLISH -> "$labelEn settings khol diya hai, sir—seedha yahan se toggle kar lo (silent control ke liye Shizuku optional hai)."
+        ReplyStyle.ENGLISH -> "I've brought up $labelEn settings, sir—one tap and you're sorted (optional Shizuku handles silent toggles)."
     }
 
     private fun normalizeStream(raw: String): String = when (raw.lowercase()) {
@@ -643,6 +784,13 @@ class FastCommandRouter(
 
     private fun stripLeadingWakePhrase(input: String): String {
         return WAKE_PREFIX_REGEX.replaceFirst(input.trim(), "")
+    }
+
+    private fun normalizePhoneticAliases(input: String): String {
+        return input
+            .replace(Regex("\\b(?:why\\s+phi|wi\\s+fi|wai\\s+fai)\\b", RegexOption.IGNORE_CASE), "wifi")
+            .replace(Regex("\\b(?:glif|gliff|glee\\s*f)\\b", RegexOption.IGNORE_CASE), "glyph")
+            .replace(Regex("\\block\\s+down\\b", RegexOption.IGNORE_CASE), "lockdown")
     }
 
     private fun ToolExecutionResult.openedSettingsPanel(): Boolean {
@@ -673,7 +821,7 @@ class FastCommandRouter(
         private const val BLUETOOTH_TARGET = "bluetooth|blue\\s+tooth|ब्लूटूथ"
 
         private val WAKE_PREFIX_REGEX = Regex(
-            pattern = "^(?:(?:hey|ok|okay|hi|yo|सुनो|हे)[,\\s]+)?(?:jarvis|जार्विस)\\b[\\s,.:!?।-]*",
+            pattern = "^(?:(?:hey|ok|okay|hi|yo|सुनो|हे)[,\\s]+)?(?:jarvis|jarvish|jarves|jarvies|जार्विस)\\b[\\s,.:!?।-]*",
             option = RegexOption.IGNORE_CASE
         )
 
@@ -849,6 +997,22 @@ class FastCommandRouter(
         private val OPEN_APP_EN_REGEX = Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$")
         private val OPEN_APP_HI_REGEX = Regex("^(.+?)\\s+(?:kholo|open\\s+karo|chalu\\s+karo|खोलो|चालू\\s+करो)$")
 
+        private val SCAN_THIS_REGEX = Regex(
+            "^(?:scan\\s+this|diagnostic\\s+scan|open\\s+scanner|scan\\s+target|ise\\s+scan\\s+karo|isey\\s+scan\\s+karo|स्कैन\\s+करो)$"
+        )
+        private val HOUSE_PARTY_REGEX = Regex(
+            "^(?:(?:initiate|activate|run|start|execute)\\s+)?(?:the\\s+)?(?:house\\s+party(?:\\s+protocol)?|party\\s+(?:protocol|mode)|party\\s+chalu(?:\\s+karo)?|हाउस\\s+पार्टी(?:\\s+प्रोटोकॉल)?)$"
+        )
+        private val CLEAN_SLATE_REGEX = Regex(
+            "^(?:(?:initiate|activate|run|start|execute)\\s+)?(?:the\\s+)?(?:clean\\s+slate(?:\\s+protocol)?|sab\\s+band(?:\\s+karo|\\s+kar\\s+do)?|क्लीन\\s+स्लेट(?:\\s+प्रोटोकॉल)?)$"
+        )
+        private val BARN_DOOR_REGEX = Regex(
+            "^(?:(?:initiate|activate|run|start|execute)\\s+)?(?:the\\s+)?(?:barn\\s+door(?:\\s+protocol)?|privacy\\s+(?:lockdown|protocol|mode)|बार्न\\s+डोर(?:\\s+प्रोटोकॉल)?)$"
+        )
+        private val VERONICA_REGEX = Regex(
+            "^(?:(?:initiate|activate|run|start|execute|deploy)\\s+)?(?:the\\s+)?(?:veronica(?:\\s+protocol)?|emergency\\s+(?:recovery|protocol)|वेरोनिका(?:\\s+प्रोटोकॉल)?)$"
+        )
+
         private val RESERVED_OPEN_TARGETS = setOf(
             "notifications", "notification", "quick settings", "power menu",
             "recent apps", "recents", "app switcher", "private dns", "dns",
@@ -861,7 +1025,8 @@ class FastCommandRouter(
             "accessibility", "accessibility settings", "network settings",
             "private dns settings", "glyph", "glyph light", "glyph lights",
             "back light", "glyph torch", "lockdown", "lock screen", "lock phone",
-            "turn off screen", "screen band karo", "aliases", "नोटिफिकेशन", "बैटरी", "लॉकडाउन"
+            "turn off screen", "screen band karo", "aliases", "house party",
+            "clean slate", "barn door", "veronica", "scanner", "नोटिफिकेशन", "बैटरी", "लॉकडाउन"
         )
     }
 }

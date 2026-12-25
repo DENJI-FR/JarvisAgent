@@ -1,23 +1,41 @@
 package com.jarvis.agent.ui.theme
 
+import android.os.Build
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
+import com.jarvis.agent.ai.AiMatrix
+import com.jarvis.agent.data.AppFontFamily
 
+/**
+ * Dynamic Stark-HUD palette combining the active AI Matrix (J.A.R.V.I.S. / F.R.I.D.A.Y. /
+ * E.D.I.T.H. / U.L.T.R.O.N.) with optional user accent override (Color Wheel) or Material You
+ * dynamic color (Android 12+).
+ */
 object JarvisColors {
-    val Background = Color(0xFF05080D)
-    val Surface = Color(0xFF0B111A)
-    val SurfaceElevated = Color(0xFF101925)
-    val Border = Color(0xFF1B2B3C)
-    val Accent = Color(0xFF00E5FF)
-    val AccentSoft = Color(0xFF67F0FF)
-    val AccentMuted = Color(0xFF082733)
+    var activeMatrix by mutableStateOf(AiMatrix.JARVIS)
+        internal set
+
+    var overrideAccent by mutableStateOf<Color?>(null)
+        internal set
+
+    val Background: Color get() = activeMatrix.backgroundColor
+    val Surface: Color get() = activeMatrix.surfaceColor
+    val SurfaceElevated: Color get() = activeMatrix.surfaceElevatedColor
+    val Border: Color get() = overrideAccent?.copy(alpha = 0.28f) ?: activeMatrix.borderColor
+    val Accent: Color get() = overrideAccent ?: activeMatrix.primaryColor
+    val AccentSoft: Color
+        get() = overrideAccent?.let { lerp(it, Color.White, 0.35f) } ?: activeMatrix.secondaryColor
+    val AccentMuted: Color
+        get() = overrideAccent?.let { lerp(activeMatrix.backgroundColor, it, 0.20f) } ?: activeMatrix.mutedColor
+
     val ActiveGreen = Color(0xFF2EE6A6)
     val ActiveGreenBg = Color(0xFF07231C)
     val WarningAmber = Color(0xFFF59E0B)
@@ -25,59 +43,56 @@ object JarvisColors {
     val ErrorRed = Color(0xFFFF6B6B)
     val ErrorRedBg = Color(0xFF2A1215)
     val TextPrimary = Color(0xFFEAF6FF)
-    val TextSecondary = Color(0xFF7D95AB)
+    val TextSecondary = Color(0xFF8FA6BC)
 }
 
-private val JarvisDarkColorScheme = darkColorScheme(
-    primary = JarvisColors.Accent,
-    onPrimary = JarvisColors.Background,
-    primaryContainer = JarvisColors.AccentMuted,
-    onPrimaryContainer = JarvisColors.TextPrimary,
-    secondary = JarvisColors.ActiveGreen,
-    onSecondary = JarvisColors.Background,
-    background = JarvisColors.Background,
-    onBackground = JarvisColors.TextPrimary,
-    surface = JarvisColors.Surface,
-    onSurface = JarvisColors.TextPrimary,
-    surfaceVariant = JarvisColors.SurfaceElevated,
-    onSurfaceVariant = JarvisColors.TextSecondary,
-    outline = JarvisColors.Border,
-    error = JarvisColors.ErrorRed,
-    onError = JarvisColors.Background
-)
-
-private val JarvisTypography = Typography(
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        letterSpacing = 2.0.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 21.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        letterSpacing = 0.25.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        letterSpacing = 0.4.sp
-    )
-)
-
 @Composable
-fun JarvisTheme(content: @Composable () -> Unit) {
+fun JarvisTheme(
+    matrix: AiMatrix = JarvisColors.activeMatrix,
+    customAccentArgb: Long? = null,
+    useDynamicColor: Boolean = false,
+    fontFamily: AppFontFamily = AppFontFamily.MODERN_SANS,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val dynamicScheme = if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        dynamicDarkColorScheme(context)
+    } else null
+
+    val effectiveOverride = when {
+        customAccentArgb != null -> Color(customAccentArgb.toInt())
+        dynamicScheme != null -> dynamicScheme.primary
+        else -> null
+    }
+
+    JarvisColors.activeMatrix = matrix
+    JarvisColors.overrideAccent = effectiveOverride
+
+    val primary = effectiveOverride ?: matrix.primaryColor
+    val secondary = effectiveOverride?.let { lerp(it, Color.White, 0.32f) } ?: matrix.secondaryColor
+    val container = effectiveOverride?.let { lerp(matrix.backgroundColor, it, 0.20f) } ?: matrix.mutedColor
+
+    val colorScheme = (dynamicScheme ?: darkColorScheme()).copy(
+        primary = primary,
+        onPrimary = matrix.backgroundColor,
+        primaryContainer = container,
+        onPrimaryContainer = JarvisColors.TextPrimary,
+        secondary = secondary,
+        onSecondary = matrix.backgroundColor,
+        background = matrix.backgroundColor,
+        onBackground = JarvisColors.TextPrimary,
+        surface = matrix.surfaceColor,
+        onSurface = JarvisColors.TextPrimary,
+        surfaceVariant = matrix.surfaceElevatedColor,
+        onSurfaceVariant = JarvisColors.TextSecondary,
+        outline = JarvisColors.Border,
+        error = JarvisColors.ErrorRed,
+        onError = matrix.backgroundColor
+    )
+
     MaterialTheme(
-        colorScheme = JarvisDarkColorScheme,
-        typography = JarvisTypography,
+        colorScheme = colorScheme,
+        typography = buildJarvisTypography(fontFamily),
         content = content
     )
 }

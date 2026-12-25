@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
@@ -81,8 +83,14 @@ import com.jarvis.agent.agent.VoiceOption
 import com.jarvis.agent.agent.VoicePreset
 import com.jarvis.agent.agent.VoiceSettings
 import com.jarvis.agent.agent.VoiceSettingsStore
+import com.jarvis.agent.ai.AiMatrix
+import com.jarvis.agent.data.AppFontFamily
+import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.GlyphVibe
+import com.jarvis.agent.data.MicSensitivity
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.glyph.GlyphStatus
+import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
@@ -98,11 +106,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Voice Choice selector + In-app Chat Background Arc Reactor controls + Now Bar Floating Pill +
- * Notification Reader Access + Custom Aliases + In-App OTA Updater + Nothing Phone (3a) Glyph Controls.
+ * HUD Tab: AI Matrix Switcher, Material 3 Customize Look (Color Wheel & Fonts),
+ * Mark-Series Suit Protocols, Diagnostic Scan HUD, Arc Reactor Chat Background,
+ * Mic & Battery Care, Now Bar Pill, Notification Reader, Custom Aliases, OTA Updater,
+ * Toggleable Lively Glyph Animations, and Voice Choice selector.
  */
 @Composable
 fun VoiceHudScreen(
+    activeMatrix: AiMatrix,
+    customization: CustomizationState,
     voiceSettings: VoiceSettings,
     activeVoiceLabel: String,
     availableVoices: List<VoiceOption>,
@@ -120,6 +132,17 @@ fun VoiceHudScreen(
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
     glyphNote: String,
+    onSelectMatrix: (AiMatrix) -> Unit,
+    onCustomAccentChange: (Long?) -> Unit,
+    onDynamicColorToggle: (Boolean) -> Unit,
+    onFontSelected: (AppFontFamily) -> Unit,
+    onResetToMatrixDefault: () -> Unit,
+    onMicSensitivityChange: (MicSensitivity) -> Unit,
+    onPauseLowBatteryChange: (Boolean) -> Unit,
+    onReactiveGlyphToggle: (Boolean) -> Unit,
+    onGlyphVibeSelected: (GlyphVibe) -> Unit,
+    onTriggerProtocol: (StarkProtocol) -> Unit,
+    onOpenDiagnosticScan: () -> Unit,
     onSelectPreset: (VoicePreset) -> Unit,
     onSelectCustomVoice: (String) -> Unit,
     onPitchChange: (Float) -> Unit,
@@ -149,6 +172,31 @@ fun VoiceHudScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        AiMatrixSwitcherCard(
+            activeMatrix = activeMatrix,
+            onSelectMatrix = onSelectMatrix
+        )
+
+        CustomizeLookCard(
+            customization = customization,
+            onCustomAccentChange = onCustomAccentChange,
+            onDynamicColorToggle = onDynamicColorToggle,
+            onFontSelected = onFontSelected,
+            onResetToMatrixDefault = onResetToMatrixDefault
+        )
+
+        StarkProtocolsCard(
+            onTriggerProtocol = onTriggerProtocol,
+            onOpenDiagnosticScan = onOpenDiagnosticScan
+        )
+
+        MicAndBatteryCareCard(
+            sensitivity = customization.micSensitivity,
+            pauseOnLowBattery = customization.pauseWakeOnLowBattery,
+            onSensitivityChange = onMicSensitivityChange,
+            onPauseOnLowBatteryChange = onPauseLowBatteryChange
+        )
+
         ArcReactorChatBackgroundCard(
             theme = reactorTheme,
             mode = reactorMode,
@@ -191,6 +239,10 @@ fun VoiceHudScreen(
             status = glyphStatus,
             activePattern = glyphActivePattern,
             note = glyphNote,
+            reactiveEnabled = customization.reactiveGlyphEnabled,
+            selectedVibe = customization.glyphVibe,
+            onReactiveToggle = onReactiveGlyphToggle,
+            onVibeSelected = onGlyphVibeSelected,
             onPatternClick = onGlyphPatternClick
         )
 
@@ -214,6 +266,87 @@ fun VoiceHudScreen(
     }
 }
 
+@Composable
+private fun MicAndBatteryCareCard(
+    sensitivity: MicSensitivity,
+    pauseOnLowBattery: Boolean,
+    onSensitivityChange: (MicSensitivity) -> Unit,
+    onPauseOnLowBatteryChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(1.dp, JarvisColors.Border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Far-Field Mic & Battery Saver",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = JarvisColors.TextPrimary
+            )
+            Text(
+                text = "Mic Sensitivity (VOICE_RECOGNITION + AGC)",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisColors.TextSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MicSensitivity.entries.forEach { option ->
+                    val selected = option == sensitivity
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) JarvisColors.AccentMuted else JarvisColors.Background,
+                        border = BorderStroke(1.dp, if (selected) JarvisColors.Accent else JarvisColors.Border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSensitivityChange(option) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = if (selected) JarvisColors.Accent else JarvisColors.TextSecondary,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Pause Wake Word when Battery < 20%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = JarvisColors.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = pauseOnLowBattery,
+                    onCheckedChange = onPauseOnLowBatteryChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = JarvisColors.Background,
+                        checkedTrackColor = JarvisColors.Accent,
+                        uncheckedThumbColor = JarvisColors.TextSecondary,
+                        uncheckedTrackColor = JarvisColors.Background,
+                        uncheckedBorderColor = JarvisColors.Border
+                    )
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GlyphControlsCard(
@@ -221,6 +354,10 @@ private fun GlyphControlsCard(
     status: GlyphStatus,
     activePattern: String,
     note: String,
+    reactiveEnabled: Boolean,
+    selectedVibe: GlyphVibe,
+    onReactiveToggle: (Boolean) -> Unit,
+    onVibeSelected: (GlyphVibe) -> Unit,
     onPatternClick: (pattern: String, brightness: Int?) -> Unit
 ) {
     var previewOnOtherDevice by remember { mutableStateOf(false) }
@@ -297,6 +434,60 @@ private fun GlyphControlsCard(
             }
 
             if (showGrid) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Reactive Glyph Animations",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = JarvisColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Lively ripples on Listen, Think & Speak",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = JarvisColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = reactiveEnabled,
+                        onCheckedChange = onReactiveToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = JarvisColors.Background,
+                            checkedTrackColor = JarvisColors.Accent,
+                            uncheckedThumbColor = JarvisColors.TextSecondary,
+                            uncheckedTrackColor = JarvisColors.Background,
+                            uncheckedBorderColor = JarvisColors.Border
+                        )
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlyphVibe.entries.forEach { vibe ->
+                        val chosen = vibe == selectedVibe
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (chosen) JarvisColors.AccentMuted else JarvisColors.Background,
+                            border = BorderStroke(1.dp, if (chosen) JarvisColors.Accent else JarvisColors.Border),
+                            modifier = Modifier.clickable {
+                                onVibeSelected(vibe)
+                                onPatternClick(vibe.id, null)
+                            }
+                        ) {
+                            Text(
+                                text = vibe.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (chosen) JarvisColors.Accent else JarvisColors.TextSecondary,
+                                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (!supported) {
                     Text(
                         text = "Preview mode — taps safely report unsupported on non-3a devices.",
@@ -422,6 +613,204 @@ private fun GlyphControlsCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMatrixSwitcherCard(
+    activeMatrix: AiMatrix,
+    onSelectMatrix: (AiMatrix) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(1.dp, activeMatrix.primaryColor.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = activeMatrix.primaryColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Switch A.I. Matrix",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = JarvisColors.TextPrimary
+                    )
+                    Text(
+                        text = "Swaps persona, theme color, Arc Reactor core, TTS pitch & Glyph style",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextSecondary
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AiMatrix.entries.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { matrix ->
+                            val selected = matrix == activeMatrix
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) matrix.mutedColor else JarvisColors.Background,
+                                border = BorderStroke(
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) matrix.primaryColor else JarvisColors.Border
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onSelectMatrix(matrix) }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(matrix.primaryColor)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = matrix.displayName,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) matrix.primaryColor else JarvisColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = matrix.tagline,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                        color = JarvisColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StarkProtocolsCard(
+    onTriggerProtocol: (StarkProtocol) -> Unit,
+    onOpenDiagnosticScan: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = JarvisColors.Surface,
+        border = BorderStroke(1.dp, JarvisColors.Border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = JarvisColors.Accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Mark-Series Suit Protocols",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = JarvisColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StarkProtocol.entries.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { protocol ->
+                            val isEmergency = protocol == StarkProtocol.VERONICA
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isEmergency) JarvisColors.ErrorRedBg.copy(alpha = 0.65f) else JarvisColors.Background,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isEmergency) JarvisColors.ErrorRed.copy(alpha = 0.45f) else JarvisColors.Accent.copy(alpha = 0.25f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onTriggerProtocol(protocol) }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = protocol.title.removeSuffix(" Protocol"),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isEmergency) JarvisColors.ErrorRed else JarvisColors.Accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = protocol.shortDescription,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 12.sp),
+                                        color = JarvisColors.TextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onOpenDiagnosticScan,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = JarvisColors.Accent,
+                    contentColor = JarvisColors.Background
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CenterFocusStrong,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Launch Diagnostic Scan HUD",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

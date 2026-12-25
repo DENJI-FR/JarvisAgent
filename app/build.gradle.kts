@@ -44,8 +44,8 @@ android {
         applicationId = "com.jarvis.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 206
-        versionName = "2.30"
+        versionCode = 208
+        versionName = "2.45"
 
         buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$escapedPicovoiceKey\"")
         buildConfigField("String", "NOTHING_GLYPH_KEY", "\"$escapedGlyphKey\"")
@@ -105,6 +105,11 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.tink.android)
+
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)

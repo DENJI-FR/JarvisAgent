@@ -259,11 +259,11 @@ class VoiceVerifier private constructor(context: Context) {
 
         val recorder = try {
             AudioRecord(
-                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf * 2, FFT_SIZE * 4)
+                maxOf(minBuf * 4, FFT_SIZE * 4)
             )
         } catch (_: Exception) {
             return@withContext null
@@ -272,6 +272,16 @@ class VoiceVerifier private constructor(context: Context) {
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
             return@withContext null
+        }
+
+        val agc = try {
+            if (android.media.audiofx.AutomaticGainControl.isAvailable()) {
+                android.media.audiofx.AutomaticGainControl.create(recorder.audioSessionId)?.apply {
+                    enabled = true
+                }
+            } else null
+        } catch (_: Throwable) {
+            null
         }
 
         val maxSamples = ((SAMPLE_RATE * durationMs) / 1000L).toInt()
@@ -293,10 +303,10 @@ class VoiceVerifier private constructor(context: Context) {
                 written += read
 
                 val rms = computeRms(chunk, read)
-                val level = ((rms / 4000.0).toFloat()).coerceIn(0f, 1f)
+                val level = ((rms / 3200.0).toFloat()).coerceIn(0f, 1f)
                 _state.update { it.copy(micLevel = level) }
 
-                if (rms > 350.0) {
+                if (rms > 240.0) {
                     voicedSamples += read
                     if (targetVoicedSamples != null && voicedSamples >= targetVoicedSamples && written >= SAMPLE_RATE / 2) {
                         break
@@ -306,6 +316,11 @@ class VoiceVerifier private constructor(context: Context) {
         } catch (_: Exception) {
             return@withContext null
         } finally {
+            try {
+                agc?.release()
+            } catch (_: Throwable) {
+                // Safe teardown.
+            }
             try {
                 recorder.stop()
             } catch (_: Exception) {

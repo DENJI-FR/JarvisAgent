@@ -5,7 +5,11 @@ import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -20,11 +24,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +60,9 @@ import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.service.WakeWordService
 import com.jarvis.agent.ui.ApiKeySetupScreen
+import com.jarvis.agent.ui.BootDiagnosticItem
+import com.jarvis.agent.ui.BootSplashOverlay
+import com.jarvis.agent.ui.DiagnosticScanScreen
 import com.jarvis.agent.ui.JarvisRootShell
 import com.jarvis.agent.ui.JarvisViewModel
 import com.jarvis.agent.ui.OnboardingScreen
@@ -74,6 +84,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var permissionsRevision = mutableIntStateOf(0)
     private var availableVoicesState = mutableStateOf<List<VoiceOption>>(emptyList())
     private var activeVoiceLabelState = mutableStateOf("Initializing voice engine…")
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        permissionsRevision.intValue++
+    }
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -139,7 +155,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         setContent {
-            JarvisTheme {
+            val activeMatrix by viewModel.activeMatrix.collectAsStateWithLifecycle()
+            val customization by viewModel.customization.collectAsStateWithLifecycle()
+
+            JarvisTheme(
+                matrix = activeMatrix,
+                customAccentArgb = customization.customAccentArgb,
+                useDynamicColor = customization.useDynamicColor,
+                fontFamily = customization.fontFamily
+            ) {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 val voiceLockState by viewModel.voiceLockState.collectAsStateWithLifecycle()
                 val apiKeyState by viewModel.apiKeyState.collectAsStateWithLifecycle()
@@ -165,6 +189,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val availableVoices by availableVoicesState
                 val activeVoiceLabel by activeVoiceLabelState
 
+                var showBootSplash by remember { mutableStateOf(true) }
+                var showDiagnosticScan by remember { mutableStateOf(false) }
                 var offlineOnlyMode by remember { mutableStateOf(false) }
                 var showApiKeySettings by remember { mutableStateOf(false) }
                 var showOnboarding by remember {
@@ -183,6 +209,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     mutableStateOf(isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME))
                 }
 
+                LaunchedEffect(Unit) {
+                    viewModel.openScanEvents.collect {
+                        showDiagnosticScan = true
+                    }
+                }
+
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
@@ -199,6 +231,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
+
+                Box(modifier = Modifier.fillMaxSize()) {
 
                 when {
                     !apiKeyState.loaded -> {
@@ -294,6 +328,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     else -> {
                         JarvisRootShell(
                             state = state,
+                            activeMatrix = activeMatrix,
+                            customization = customization,
                             voiceLockState = voiceLockState,
                             voiceSettings = voiceSettings,
                             activeVoiceLabel = activeVoiceLabel,
@@ -318,6 +354,22 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shizukuAuthorized = shizukuAuthorized,
                             shizukuBound = shizukuBound,
                             shizukuInstalled = shizukuInstalled,
+                            onSelectMatrix = { chosen ->
+                                viewModel.selectMatrix(chosen)
+                                refreshVoiceMetadata()
+                            },
+                            onCustomAccentChange = viewModel::setCustomAccent,
+                            onDynamicColorToggle = viewModel::setUseDynamicColor,
+                            onFontSelected = viewModel::setFontFamily,
+                            onResetToMatrixDefault = viewModel::resetToMatrixDefault,
+                            onMicSensitivityChange = viewModel::setMicSensitivity,
+                            onPauseLowBatteryChange = viewModel::setPauseWakeOnLowBattery,
+                            onReactiveGlyphToggle = viewModel::setReactiveGlyphEnabled,
+                            onGlyphVibeSelected = viewModel::setGlyphVibe,
+                            onTriggerProtocol = { protocol ->
+                                viewModel.triggerProtocol(protocol, onSpeakReply = ::speakOut)
+                            },
+                            onOpenDiagnosticScan = { showDiagnosticScan = true },
                             onOpenApiKeySettings = {
                                 viewModel.clearApiKeyFeedback()
                                 showApiKeySettings = true
@@ -389,8 +441,81 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         )
                     }
                 }
+
+                if (showDiagnosticScan) {
+                    val hasCam = remember(permTick) {
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                    }
+                    DiagnosticScanScreen(
+                        matrix = activeMatrix,
+                        hasCameraPermission = hasCam,
+                        onRequestCameraPermission = {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        onAnalyzeFrame = viewModel::analyzeDiagnosticFrame,
+                        onClose = { showDiagnosticScan = false }
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showBootSplash,
+                    exit = fadeOut()
+                ) {
+                    val diagnostics = remember(
+                        activeMatrix,
+                        serviceInstance,
+                        shizukuRunning,
+                        shizukuBound,
+                        glyphStatus
+                    ) {
+                        buildBootDiagnostics(
+                            matrixName = activeMatrix.displayName,
+                            accessibilityOk = serviceInstance != null,
+                            shizukuOk = shizukuRunning && shizukuBound,
+                            glyphLabel = if (glyphController.isSupportedDevice) "PHONE 3A" else "N/A",
+                            glyphOk = glyphController.isSupportedDevice
+                        )
+                    }
+                    BootSplashOverlay(
+                        matrix = activeMatrix,
+                        diagnostics = diagnostics,
+                        onTriggerGlyphSweep = { glyphController.triggerBootSweep() },
+                        onBootComplete = { showBootSplash = false }
+                    )
+                }
+                }
             }
         }
+    }
+
+    private fun buildBootDiagnostics(
+        matrixName: String,
+        accessibilityOk: Boolean,
+        shizukuOk: Boolean,
+        glyphLabel: String,
+        glyphOk: Boolean
+    ): List<BootDiagnosticItem> {
+        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 0
+
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val netCaps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        val online = netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+
+        return listOf(
+            BootDiagnosticItem("CORE", "ONLINE", ok = true),
+            BootDiagnosticItem("BATTERY", "$batteryPct%", ok = batteryPct >= 15),
+            BootDiagnosticItem("NETWORK", if (online) "LINKED" else "OFFLINE", ok = online),
+            BootDiagnosticItem("ACCESSIBILITY", if (accessibilityOk) "ACTIVE" else "STANDBY", ok = accessibilityOk),
+            BootDiagnosticItem("SHIZUKU", if (shizukuOk) "BOUND" else "OPTIONAL", ok = shizukuOk),
+            BootDiagnosticItem("GLYPH", glyphLabel, ok = glyphOk),
+            BootDiagnosticItem("AI MATRIX", matrixName, ok = true)
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -761,7 +886,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("en-IN", "hi-IN")
+                )
+            }
         }
 
         viewModel.setListening(true)
@@ -835,12 +969,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         override fun onResults(results: Bundle?) {
             releasePushToTalkRecognizer()
             viewModel.setListening(false)
-            val spoken = results
+            val candidates = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-            if (!spoken.isNullOrEmpty()) {
-                viewModel.submitCommand(rawCommand = spoken, onSpeakReply = ::speakOut)
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            if (candidates.isNotEmpty()) {
+                viewModel.submitCommandCandidates(candidates = candidates, onSpeakReply = ::speakOut)
             } else {
                 ArcReactorState.setMode(ReactorMode.IDLE)
                 glyphController.onIdle()

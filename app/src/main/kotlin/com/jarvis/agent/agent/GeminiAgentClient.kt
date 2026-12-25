@@ -1,6 +1,7 @@
 package com.jarvis.agent.agent
 
 import com.jarvis.agent.BuildConfig
+import com.jarvis.agent.ai.AiMatrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,12 +43,14 @@ data class AgentRunResult(
     val reply: String,
     val toolCalls: List<ToolCallRecord>,
     val error: String? = null,
-    val authError: Boolean = false
+    val authError: Boolean = false,
+    val silent: Boolean = false
 )
 
 class GeminiAgentClient(
     private val apiKeyProvider: suspend () -> String?,
     private val toolExecutor: ToolExecutor,
+    private val matrixProvider: () -> AiMatrix = { AiMatrix.JARVIS },
     private val model: String = DEFAULT_MODEL,
     private val maxSteps: Int = MAX_STEPS
 ) {
@@ -178,6 +181,7 @@ class GeminiAgentClient(
         val baseHistory = historyMutex.withLock { conversationHistory.toList() }
         val turnContents = mutableListOf<JsonObject>()
         val executedTools = mutableListOf<ToolCallRecord>()
+        var anySilentTool = false
 
         turnContents.add(
             buildJsonObject {
@@ -247,7 +251,8 @@ class GeminiAgentClient(
 
                 return AgentRunResult(
                     reply = reply,
-                    toolCalls = executedTools
+                    toolCalls = executedTools,
+                    silent = anySilentTool
                 )
             }
 
@@ -262,6 +267,7 @@ class GeminiAgentClient(
 
                     onStatusUpdate("Running $callName…")
                     val result = toolExecutor.execute(callName, args)
+                    if (result.silent) anySilentTool = true
 
                     val record = ToolCallRecord(
                         name = callName,
@@ -585,14 +591,17 @@ class GeminiAgentClient(
             AppLanguage.AUTO_HINGLISH ->
                 "You fluently understand English, Hindi (Devanagari), and Hinglish (Romanized Hindi+English). Always reply concisely in the same language and script the user used, carrying the same calm, polite butler poise (using 'sir' / 'सर' sparingly and naturally)."
         }
+        val matrix = matrixProvider()
         return buildString {
-            appendLine("You are J.A.R.V.I.S. (JarvisAgent v${BuildConfig.VERSION_NAME}), modeled after Tony Stark's original AI butler. Local time: $now.")
-            appendLine("Personality: calm, crisp, poised, subtly witty, and lightly dry in a classic British-butler manner. Use 'sir' naturally when fitting—never theatrical, cringey, or wordy. Be action-first: execute the command promptly, then confirm with understated elegance.")
+            appendLine("${matrix.personalityInstruction} (App: JarvisAgent v${BuildConfig.VERSION_NAME}, Active Matrix: ${matrix.displayName}). Local time: $now.")
             appendLine(languageDirective)
+            appendLine("Speech-to-text tolerance: The user often speaks Indian English or Hinglish from across a room. Gracefully infer their real intent from slight STT mistakes (e.g. 'jarvish'/'jarves' = Jarvis, 'why phi' = Wi-Fi, 'glif' = Glyph, 'lock down' = lockdown) without ever nitpicking typos.")
+            appendLine("Banter rule: NEVER reply with dry one-word or robotic confirmations like 'Done', 'Okay', 'Opening', 'Locked', or 'Secured'. Respond in 1 to 2 crisp, lively, character-driven sentences that stay punchy when read aloud via TTS—and keep the exact same lively poise in Hinglish/Hindi.")
             appendLine("NEVER output bracketed tool names like [global_action: ...] in your text response. Always invoke the actual declared function tool.")
             appendLine("Never claim Shizuku is offline or refuse a task because of earlier chat history. Always call the appropriate live Android API tool first, and only use Shizuku when a tool specifically requires elevated shell access.")
             appendLine("Always prefer direct open_settings_page intents over scrolling through the Settings app with Accessibility.")
-            appendLine("Prefer native Android API tools (count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app, read_notifications, reply_notification, capture_and_analyze_screen, set_glyph_light, set_glyph_pattern, show_battery_on_glyph) over run_shell_command.")
+            appendLine("Use execute_stark_protocol for House Party Protocol, Clean Slate Protocol, Barn Door Protocol, and Veronica.")
+            appendLine("Prefer native Android API tools (execute_stark_protocol, count_contacts, search_contacts, dial_number, get_battery_status, get_device_info, set_volume, control_media, set_timer, set_alarm, toggle_flashlight, search_web, open_youtube_search, compose_whatsapp, send_email_draft, open_settings_page, open_app, read_notifications, reply_notification, capture_and_analyze_screen, set_glyph_light, set_glyph_pattern, show_battery_on_glyph) over run_shell_command.")
             appendLine("When the user asks 'what is on my screen?', 'read this image', or about visual content currently displayed, call capture_and_analyze_screen.")
             appendLine("Use read_notifications to check recent messages/notifications and reply_notification to reply hands-free via RemoteInput.")
             appendLine("Use set_glyph_light, set_glyph_pattern, and show_battery_on_glyph for Nothing Phone (3a) back Glyph LED controls (gracefully reports unsupported on other phones).")
@@ -600,7 +609,7 @@ class GeminiAgentClient(
             appendLine("Inspect screen elements before clicking or typing in an unseen app. 'down' scrolls to lower content.")
             appendLine("Use global_action LOCK_SCREEN for 'lockdown/lock phone/screen off' and POWER_DIALOG for 'turn off/restart phone/power menu'.")
             appendLine("Be honest if a standard permission (like Contacts) or Accessibility is not enabled yet and point the user to the Setup button.")
-            append("Keep final replies very brief, razor-sharp, and natural for speech.")
+            append("Keep final replies natural, witty, vivid, and razor-sharp for speech.")
         }
     }
 
@@ -1103,6 +1112,25 @@ class GeminiAgentClient(
                             }
                         },
                         required = listOf("sender", "reply_text")
+                    )
+                )
+                add(
+                    declareFunction(
+                        name = "execute_stark_protocol",
+                        description = "Run a Mark-Series Stark Protocol: house_party (max brightness/volume, music app, Glyph light show), clean_slate (Wi-Fi/BT off, min brightness, Glyph off, lock screen), barn_door (stop mic, mute audio, DND, silent reply), or veronica (battery check, Glyph SOS, dim, emergency SMS draft).",
+                        properties = buildJsonObject {
+                            putJsonObject("protocol") {
+                                put("type", "STRING")
+                                put("description", "Protocol code name.")
+                                putJsonArray("enum") {
+                                    add(JsonPrimitive("house_party"))
+                                    add(JsonPrimitive("clean_slate"))
+                                    add(JsonPrimitive("barn_door"))
+                                    add(JsonPrimitive("veronica"))
+                                }
+                            }
+                        },
+                        required = listOf("protocol")
                     )
                 )
                 add(

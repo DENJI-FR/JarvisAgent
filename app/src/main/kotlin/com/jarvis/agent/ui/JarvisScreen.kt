@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -87,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -105,7 +107,13 @@ import com.jarvis.agent.agent.VoiceOption
 import com.jarvis.agent.agent.VoicePreset
 import com.jarvis.agent.agent.VoiceSettings
 import com.jarvis.agent.agent.WakeWordPhase
+import com.jarvis.agent.ai.AiMatrix
+import com.jarvis.agent.data.AppFontFamily
+import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.GlyphVibe
+import com.jarvis.agent.data.MicSensitivity
 import com.jarvis.agent.glyph.GlyphStatus
+import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.VoiceLockState
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
@@ -138,6 +146,8 @@ private val SAMPLE_PROMPTS = listOf(
 @Composable
 fun JarvisRootShell(
     state: JarvisUiState,
+    activeMatrix: AiMatrix,
+    customization: CustomizationState,
     voiceLockState: VoiceLockState,
     voiceSettings: VoiceSettings,
     activeVoiceLabel: String,
@@ -162,6 +172,17 @@ fun JarvisRootShell(
     shizukuAuthorized: Boolean,
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
+    onSelectMatrix: (AiMatrix) -> Unit,
+    onCustomAccentChange: (Long?) -> Unit,
+    onDynamicColorToggle: (Boolean) -> Unit,
+    onFontSelected: (AppFontFamily) -> Unit,
+    onResetToMatrixDefault: () -> Unit,
+    onMicSensitivityChange: (MicSensitivity) -> Unit,
+    onPauseLowBatteryChange: (Boolean) -> Unit,
+    onReactiveGlyphToggle: (Boolean) -> Unit,
+    onGlyphVibeSelected: (GlyphVibe) -> Unit,
+    onTriggerProtocol: (StarkProtocol) -> Unit,
+    onOpenDiagnosticScan: () -> Unit,
     onOpenApiKeySettings: () -> Unit,
     onOpenSetup: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -202,6 +223,7 @@ fun JarvisRootShell(
     onGlyphPatternClick: (pattern: String, brightness: Int?) -> Unit
 ) {
     var activeTab by remember { mutableStateOf(AppTab.CHAT) }
+    val parallax by rememberHudParallaxState()
 
     Column(
         modifier = Modifier
@@ -212,6 +234,7 @@ fun JarvisRootShell(
             .imePadding()
     ) {
         DashboardHeader(
+            matrixTitle = activeMatrix.displayName,
             modelName = "${reactorMode.label} // ${state.modelName}",
             selectedLanguage = state.selectedLanguage,
             apiKeyConfigured = state.apiKeyConfigured,
@@ -219,6 +242,7 @@ fun JarvisRootShell(
             ttsEnabled = state.ttsEnabled,
             hasMessages = state.entries.isNotEmpty(),
             showChatControls = activeTab == AppTab.CHAT,
+            parallax = parallax,
             onOpenApiKeySettings = onOpenApiKeySettings,
             onOpenSetup = onOpenSetup,
             onLanguageSelected = onLanguageSelected,
@@ -233,6 +257,8 @@ fun JarvisRootShell(
                     theme = reactorTheme,
                     mode = reactorMode,
                     opacity = reactorChatOpacity,
+                    matrix = activeMatrix,
+                    parallax = parallax,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -248,6 +274,7 @@ fun JarvisRootShell(
                     shizukuBound = shizukuBound,
                     shizukuInstalled = shizukuInstalled,
                     voiceLockEnabled = voiceLockState.enabled,
+                    onOpenDiagnosticScan = onOpenDiagnosticScan,
                     onOpenApiKeySettings = onOpenApiKeySettings,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                     onRequestShizukuPermission = onRequestShizukuPermission,
@@ -270,6 +297,8 @@ fun JarvisRootShell(
                 )
 
                 AppTab.VOICE_HUD -> VoiceHudScreen(
+                    activeMatrix = activeMatrix,
+                    customization = customization,
                     voiceSettings = voiceSettings,
                     activeVoiceLabel = activeVoiceLabel,
                     availableVoices = availableVoices,
@@ -287,6 +316,17 @@ fun JarvisRootShell(
                     glyphStatus = glyphStatus,
                     glyphActivePattern = glyphActivePattern,
                     glyphNote = glyphNote,
+                    onSelectMatrix = onSelectMatrix,
+                    onCustomAccentChange = onCustomAccentChange,
+                    onDynamicColorToggle = onDynamicColorToggle,
+                    onFontSelected = onFontSelected,
+                    onResetToMatrixDefault = onResetToMatrixDefault,
+                    onMicSensitivityChange = onMicSensitivityChange,
+                    onPauseLowBatteryChange = onPauseLowBatteryChange,
+                    onReactiveGlyphToggle = onReactiveGlyphToggle,
+                    onGlyphVibeSelected = onGlyphVibeSelected,
+                    onTriggerProtocol = onTriggerProtocol,
+                    onOpenDiagnosticScan = onOpenDiagnosticScan,
                     onSelectPreset = onSelectVoicePreset,
                     onSelectCustomVoice = onSelectCustomVoice,
                     onPitchChange = onVoicePitchChange,
@@ -400,6 +440,7 @@ private fun ChatTabContent(
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
     voiceLockEnabled: Boolean,
+    onOpenDiagnosticScan: () -> Unit,
     onOpenApiKeySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
@@ -538,13 +579,15 @@ private fun ChatTabContent(
             isVerifyingVoice = state.isVerifyingVoice,
             onValueChange = onInputChange,
             onSendClick = onSendClick,
-            onMicToggle = onMicToggle
+            onMicToggle = onMicToggle,
+            onScanClick = onOpenDiagnosticScan
         )
     }
 }
 
 @Composable
 private fun DashboardHeader(
+    matrixTitle: String,
     modelName: String,
     selectedLanguage: AppLanguage,
     apiKeyConfigured: Boolean,
@@ -552,6 +595,7 @@ private fun DashboardHeader(
     ttsEnabled: Boolean,
     hasMessages: Boolean,
     showChatControls: Boolean,
+    parallax: ParallaxState,
     onOpenApiKeySettings: () -> Unit,
     onOpenSetup: () -> Unit,
     onLanguageSelected: (AppLanguage) -> Unit,
@@ -575,13 +619,18 @@ private fun DashboardHeader(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        translationX = -parallax.normalizedX * 4.dp.toPx()
+                        translationY = -parallax.normalizedY * 2.dp.toPx()
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "JARVIS",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = matrixTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, letterSpacing = 1.6.sp),
                     color = JarvisColors.TextPrimary,
                     maxLines = 1,
                     softWrap = false,
@@ -1374,19 +1423,40 @@ private fun CommandInputBar(
     isVerifyingVoice: Boolean,
     onValueChange: (String) -> Unit,
     onSendClick: () -> Unit,
-    onMicToggle: () -> Unit
+    onMicToggle: () -> Unit,
+    onScanClick: () -> Unit
 ) {
     Surface(
-        color = JarvisColors.Surface,
+        color = JarvisColors.Surface.copy(alpha = 0.92f),
         border = BorderStroke(1.dp, JarvisColors.Border),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Bottom
         ) {
+            Surface(
+                shape = CircleShape,
+                color = JarvisColors.SurfaceElevated,
+                border = BorderStroke(1.dp, JarvisColors.Border),
+                modifier = Modifier
+                    .size(44.dp)
+                    .clickable(onClick = onScanClick)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.CenterFocusStrong,
+                        contentDescription = "Diagnostic Scan",
+                        tint = JarvisColors.Accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
             OutlinedTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -1396,10 +1466,12 @@ private fun CommandInputBar(
                         text = when {
                             isVerifyingVoice -> "Verifying your voice…"
                             isListening -> "Listening…"
-                            else -> "Ask Jarvis (English/Hinglish/हिंदी)"
+                            else -> "Ask (EN/Hinglish/हिंदी)"
                         },
                         color = JarvisColors.TextSecondary,
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 maxLines = 4,
@@ -1417,7 +1489,7 @@ private fun CommandInputBar(
                 keyboardActions = KeyboardActions(onSend = { onSendClick() })
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
             val micBusy = isListening || isVerifyingVoice
             val micBg = when {
@@ -1431,13 +1503,13 @@ private fun CommandInputBar(
                 color = micBg,
                 border = if (micBusy) null else BorderStroke(1.dp, JarvisColors.Border),
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp)
                     .clickable(enabled = !isRunning && !isVerifyingVoice, onClick = onMicToggle)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (isVerifyingVoice) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                             color = JarvisColors.Background
                         )
@@ -1445,27 +1517,29 @@ private fun CommandInputBar(
                         Icon(
                             imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
                             contentDescription = if (isListening) "Stop listening" else "Push to talk",
-                            tint = micIconColor
+                            tint = micIconColor,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
             val canSend = value.isNotBlank() && !isRunning
             Surface(
                 shape = CircleShape,
                 color = if (canSend) JarvisColors.Accent else JarvisColors.SurfaceElevated,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp)
                     .clickable(enabled = canSend, onClick = onSendClick)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Send command",
-                        tint = if (canSend) JarvisColors.Background else JarvisColors.TextSecondary
+                        tint = if (canSend) JarvisColors.Background else JarvisColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

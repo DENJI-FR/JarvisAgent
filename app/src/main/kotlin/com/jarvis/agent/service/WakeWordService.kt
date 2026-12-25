@@ -7,14 +7,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.ToneGenerator
+import android.media.audiofx.AutomaticGainControl
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -36,6 +40,7 @@ import com.jarvis.agent.agent.AppLanguage
 import com.jarvis.agent.agent.JarvisSession
 import com.jarvis.agent.agent.VoiceSettingsStore
 import com.jarvis.agent.agent.WakeWordPhase
+import com.jarvis.agent.data.ThemePreferences
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.security.VoiceVerifier
 import java.util.UUID
@@ -43,14 +48,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * Offline wake-word foreground service.
+ * Battery-safe offline wake-word foreground service.
  *
- * Unlike a continuous SpeechRecognizer loop, idle audio is captured purely in memory
- * via AudioRecord and processed locally using Picovoice Porcupine ("Jarvis" / "Hey Jarvis")
- * when PICOVOICE_ACCESS_KEY is configured, or a local energy + zero-crossing speech-onset
- * fallback detector otherwise. Raw audio is immediately discarded and never uploaded
- * or persisted. Single-shot SpeechRecognizer runs ONLY after a wake trigger (and optional
- * Voice Lock verification), then immediately destroys/releases the microphone.
+ * Uses MediaRecorder.AudioSource.VOICE_RECOGNITION + AutomaticGainControl (when available)
+ * + software gain normalization for far-field table pickup (1-2m), with a larger 4x buffer
+ * and two-stage RMS VAD gate so wake-word inference is skipped completely during silence.
+ * Pauses automatically on low battery (<20%, not charging) when enabled via BroadcastReceiver.
  */
 class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
@@ -58,6 +61,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     private lateinit var session: JarvisSession
     private lateinit var voiceVerifier: VoiceVerifier
     private lateinit var glyphController: GlyphController
+    private lateinit var themePreferences: ThemePreferences
     private lateinit var notificationManager: NotificationManager
 
     private var porcupine: Porcupine? = null
@@ -66,6 +70,8 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     private val serviceActive = AtomicBoolean(false)
     private val wakeLoopRunning = AtomicBoolean(false)
     private val externallyPaused = AtomicBoolean(false)
+    private val lowBatteryPaused = AtomicBoolean(false)
+    private var systemReceiversRegistered = false
     private var wakeThread: Thread? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
@@ -80,11 +86,43 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
     private var ttsWatchdogRunnable: Runnable? = null
     private var pendingAfterSpeak: (() -> Unit)? = null
 
+    private val systemStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                    val pct = if (level >= 0 && scale > 0) (level * 100) / scale else 100
+                    val shouldPause = themePreferences.state.value.pauseWakeOnLowBattery &&
+                        !charging && pct < LOW_BATTERY_THRESHOLD_PCT
+                    if (shouldPause && lowBatteryPaused.compareAndSet(false, true)) {
+                        stopWakeLoopBlocking()
+                        updatePhase(WakeWordPhase.OFF, "Paused — battery below 20%")
+                    } else if (!shouldPause && lowBatteryPaused.compareAndSet(true, false)) {
+                        if (serviceActive.get() && !externallyPaused.get() && !isCapturingCommand && !isRunningCommand) {
+                            updatePhase(WakeWordPhase.IDLE_OFFLINE)
+                            startWakeLoop()
+                        }
+                    }
+                }
+
+                Intent.ACTION_SCREEN_OFF -> {
+                    // Stop non-essential Glyph animations while screen is off.
+                    glyphController.onIdle()
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         session = JarvisSession.getInstance(this)
         voiceVerifier = VoiceVerifier.getInstance(this)
         glyphController = GlyphController.getInstance(this).apply { initialize() }
+        themePreferences = ThemePreferences.getInstance(this)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannel()
 
@@ -97,6 +135,13 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         } catch (_: Throwable) {
             null
         }
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        ContextCompat.registerReceiver(this, systemStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        systemReceiversRegistered = true
 
         textToSpeech = TextToSpeech(this, this)
         initPorcupineIfConfigured()
@@ -321,11 +366,11 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
             val audioRecord = try {
                 AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     sampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    maxOf(minBuf * 2, frameLength * 8)
+                    maxOf(minBuf * 4, frameLength * 12)
                 )
             } catch (_: Throwable) {
                 wakeLoopRunning.set(false)
@@ -346,22 +391,31 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                 return@Thread
             }
 
+            val agc = try {
+                if (AutomaticGainControl.isAvailable()) {
+                    AutomaticGainControl.create(audioRecord.audioSessionId)?.apply { enabled = true }
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+
             val frame = ShortArray(frameLength)
+            val boostedFrame = ShortArray(frameLength)
             // Tiny RAM-only rolling buffer (~1.6s) discarded immediately on trigger or stop.
             val ringCapacity = (sampleRate * 16) / 10
             val ringBuffer = ShortArray(ringCapacity)
             var ringCursor = 0
             var ringFilled = false
 
-            // Adaptive local noise floor state for zero-key speech-onset fallback detector.
-            var ambientRms = 140.0
+            // Adaptive local noise floor state for two-stage RMS VAD gate & fallback detector.
+            var ambientRms = 120.0
             var voicedStreakMs = 0L
             val frameDurationMs = (frameLength * 1000L) / sampleRate
             var triggeredSnapshot: ShortArray? = null
 
             try {
                 audioRecord.startRecording()
-                while (wakeLoopRunning.get() && serviceActive.get() && !externallyPaused.get()) {
+                while (wakeLoopRunning.get() && serviceActive.get() && !externallyPaused.get() && !lowBatteryPaused.get()) {
                     var readTotal = 0
                     while (readTotal < frameLength && wakeLoopRunning.get()) {
                         val read = audioRecord.read(frame, readTotal, frameLength - readTotal)
@@ -370,9 +424,20 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                     }
                     if (readTotal < frameLength || !wakeLoopRunning.get()) break
 
-                    // Write frame into circular RAM buffer (overwrites old audio immediately).
+                    val sensitivity = themePreferences.state.value.micSensitivity
+                    // Lightweight software gain + peak limiting so quiet far-field speech registers cleanly.
+                    val gain = sensitivity.softwareGain
+                    var peak = 1
                     for (i in 0 until frameLength) {
-                        ringBuffer[ringCursor] = frame[i]
+                        val absVal = kotlin.math.abs(frame[i].toInt())
+                        if (absVal > peak) peak = absVal
+                    }
+                    val safeGain = if (peak * gain > 30000f) 30000f / peak.toFloat() else gain
+                    for (i in 0 until frameLength) {
+                        val v = (frame[i] * safeGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        val sample = v.toShort()
+                        boostedFrame[i] = sample
+                        ringBuffer[ringCursor] = sample
                         ringCursor++
                         if (ringCursor >= ringCapacity) {
                             ringCursor = 0
@@ -380,19 +445,31 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                         }
                     }
 
+                    // Stage 1: Energy Gate (RMS VAD) — skip wake-word inference completely during silence.
+                    val (rms, zcr) = analyzeFrame(boostedFrame)
+                    val vadFloor = maxOf(ambientRms * 1.9, sensitivity.minRmsFloor * 0.65)
+                    val passesVad = rms >= vadFloor
+
+                    if (!passesVad) {
+                        ambientRms = ambientRms * 0.96 + rms * 0.04
+                        voicedStreakMs = (voicedStreakMs - frameDurationMs).coerceAtLeast(0L)
+                        continue
+                    }
+
+                    // Stage 2: Wake-word inference only when audio frame crosses the quiet ambient floor.
                     val detected = if (engine != null) {
                         try {
-                            engine.process(frame) >= 0
+                            engine.process(boostedFrame) >= 0
                         } catch (_: Throwable) {
                             false
                         }
                     } else {
-                        val (rms, zcr) = analyzeFrame(frame)
-                        val isSpeechLike = rms > maxOf(ambientRms * 3.8, 700.0) && zcr in 0.02..0.38
+                        val isSpeechLike = rms > maxOf(ambientRms * sensitivity.rmsMultiplier, sensitivity.minRmsFloor) &&
+                            zcr in 0.015..0.42
                         if (isSpeechLike) {
                             voicedStreakMs += frameDurationMs
                         } else {
-                            ambientRms = ambientRms * 0.96 + rms * 0.04
+                            ambientRms = ambientRms * 0.95 + rms * 0.05
                             voicedStreakMs = (voicedStreakMs - frameDurationMs).coerceAtLeast(0L)
                         }
                         if (voicedStreakMs >= FALLBACK_TRIGGER_MS) {
@@ -411,6 +488,11 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             } catch (_: Throwable) {
                 // Loop exited due to service teardown or audio error.
             } finally {
+                try {
+                    agc?.release()
+                } catch (_: Throwable) {
+                    // Safe teardown.
+                }
                 try {
                     audioRecord.stop()
                 } catch (_: Throwable) {
@@ -531,7 +613,16 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("en-IN", "hi-IN")
+                )
+            }
         }
 
         isCapturingCommand = true
@@ -553,32 +644,33 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         speechRecognizer = null
     }
 
-    private fun executeCapturedCommand(command: String) {
+    private fun executeCapturedCommand(candidates: List<String>) {
         releaseCommandRecognizer()
         session.onInputChange("")
         isRunningCommand = true
-        updatePhase(WakeWordPhase.PROCESSING, "Running: ${command.take(40)}")
+        val primary = candidates.firstOrNull().orEmpty()
+        updatePhase(WakeWordPhase.PROCESSING, "Running: ${primary.take(40)}")
 
-        session.submitCommand(
-            rawCommand = command,
+        session.submitCommandCandidates(
+            candidates = candidates,
             forceSpeak = true,
             onFinished = { reply ->
                 isRunningCommand = false
                 if (!serviceActive.get()) {
                     releaseWorkWakeLock()
-                    return@submitCommand
+                    return@submitCommandCandidates
                 }
                 if (reply.isNotBlank()) {
                     speakAndThen(reply) {
                         releaseWorkWakeLock()
-                        if (serviceActive.get() && !externallyPaused.get()) {
+                        if (serviceActive.get() && !externallyPaused.get() && !lowBatteryPaused.get()) {
                             updatePhase(WakeWordPhase.IDLE_OFFLINE)
                             startWakeLoop()
                         }
                     }
                 } else {
                     releaseWorkWakeLock()
-                    if (!externallyPaused.get()) {
+                    if (!externallyPaused.get() && !lowBatteryPaused.get()) {
                         updatePhase(WakeWordPhase.IDLE_OFFLINE)
                         startWakeLoop()
                     }
@@ -681,6 +773,10 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         cancelTtsWatchdog()
         stopWakeLoopBlocking()
         releaseCommandRecognizer()
+        if (systemReceiversRegistered) {
+            runCatching { unregisterReceiver(systemStateReceiver) }
+            systemReceiversRegistered = false
+        }
         try {
             porcupine?.delete()
         } catch (_: Throwable) {
@@ -708,24 +804,25 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             releaseCommandRecognizer()
             session.onInputChange("")
             releaseWorkWakeLock()
-            if (serviceActive.get() && !externallyPaused.get() && !isRunningCommand) {
+            if (serviceActive.get() && !externallyPaused.get() && !lowBatteryPaused.get() && !isRunningCommand) {
                 updatePhase(WakeWordPhase.IDLE_OFFLINE)
                 startWakeLoop()
             }
         }
 
         override fun onResults(results: Bundle?) {
-            val spoken = results
+            val candidates = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-                ?.trim()
-            if (!spoken.isNullOrEmpty()) {
-                executeCapturedCommand(spoken)
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            if (candidates.isNotEmpty()) {
+                executeCapturedCommand(candidates)
             } else {
                 releaseCommandRecognizer()
                 session.onInputChange("")
                 releaseWorkWakeLock()
-                if (serviceActive.get() && !externallyPaused.get()) {
+                if (serviceActive.get() && !externallyPaused.get() && !lowBatteryPaused.get()) {
                     updatePhase(WakeWordPhase.IDLE_OFFLINE)
                     startWakeLoop()
                 }
@@ -749,6 +846,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
         private const val CHANNEL_ID = "jarvis_wake_word"
         private const val NOTIFICATION_ID = 2042
+        private const val LOW_BATTERY_THRESHOLD_PCT = 20
         private const val ACTION_START = "com.jarvis.agent.action.WAKE_WORD_START"
         private const val ACTION_STOP = "com.jarvis.agent.action.WAKE_WORD_STOP"
         private const val ACTION_PAUSE_MIC = "com.jarvis.agent.action.WAKE_WORD_PAUSE_MIC"

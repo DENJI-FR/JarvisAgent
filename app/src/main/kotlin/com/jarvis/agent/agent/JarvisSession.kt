@@ -1,8 +1,11 @@
 package com.jarvis.agent.agent
 
 import android.content.Context
-import com.jarvis.agent.BuildConfig
+import com.jarvis.agent.ai.AiMatrix
+import com.jarvis.agent.ai.AiMatrixManager
+import com.jarvis.agent.data.ThemePreferences
 import com.jarvis.agent.glyph.GlyphController
+import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ReactorMode
@@ -10,8 +13,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -61,21 +67,31 @@ data class JarvisUiState(
 )
 
 /**
- * Shared session across MainActivity/JarvisViewModel and WakeWordService.
+ * Shared session across MainActivity/JarvisViewModel, WakeWordService, and JarvisNowBarService.
  */
 class JarvisSession private constructor(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val apiKeyManager = ApiKeyManager.getInstance(context.applicationContext)
-    private val aliasStore = CommandAliasStore.getInstance(context.applicationContext)
-    private val glyphController = GlyphController.getInstance(context.applicationContext)
-    private val toolExecutor = ToolExecutor(context.applicationContext, glyphController = glyphController)
+    private val apiKeyManager = ApiKeyManager.getInstance(appContext)
+    private val aliasStore = CommandAliasStore.getInstance(appContext)
+    private val matrixManager = AiMatrixManager.getInstance(appContext)
+    private val themePreferences = ThemePreferences.getInstance(appContext)
+    private val voiceSettingsStore = VoiceSettingsStore.getInstance(appContext)
+    private val glyphController = GlyphController.getInstance(appContext)
+    private val toolExecutor = ToolExecutor(appContext, glyphController = glyphController)
     private val fastRouter = FastCommandRouter(toolExecutor, aliasStore = aliasStore)
     private val agentClient = GeminiAgentClient(
         apiKeyProvider = apiKeyManager::getApiKey,
-        toolExecutor = toolExecutor
+        toolExecutor = toolExecutor,
+        matrixProvider = { matrixManager.activeMatrix.value }
     )
+
+    val activeMatrix: StateFlow<AiMatrix> = matrixManager.activeMatrix
+
+    private val _openScanEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val openScanEvents: SharedFlow<Unit> = _openScanEvents.asSharedFlow()
 
     private val _uiState = MutableStateFlow(
         JarvisUiState(
@@ -95,14 +111,58 @@ class JarvisSession private constructor(context: Context) {
                 _uiState.update { it.copy(apiKeyConfigured = keyState.hasKey) }
             }
         }
+        scope.launch {
+            matrixManager.activeMatrix.collect { matrix ->
+                glyphController.preferredPulseStyle = matrix.glyphPulseStyle
+            }
+        }
+        scope.launch {
+            themePreferences.state.collect { custom ->
+                glyphController.reactiveGlyphEnabled = custom.reactiveGlyphEnabled
+                glyphController.preferredVibe = custom.glyphVibe.id
+            }
+        }
     }
 
     fun prewarm() {
         scope.launch {
             apiKeyManager.initialize()
             aliasStore.initialize()
+            matrixManager.initialize()
+            themePreferences.initialize()
             agentClient.prewarmConnection()
         }
+    }
+
+    fun selectMatrix(matrix: AiMatrix) {
+        matrixManager.selectMatrixAsync(matrix)
+        voiceSettingsStore.setPitch(matrix.defaultPitch)
+        voiceSettingsStore.setSpeechRate(matrix.defaultRate)
+        glyphController.preferredPulseStyle = matrix.glyphPulseStyle
+        glyphController.setPattern(matrix.glyphPulseStyle)
+        postSystemNote("${matrix.displayName} matrix online. ${matrix.bootGreeting}", isError = false)
+    }
+
+    suspend fun analyzeDiagnosticFrame(jpegBase64: String): Result<String> {
+        val matrix = matrixManager.activeMatrix.value
+        val prompt = """
+            You are ${matrix.displayName}'s optical Diagnostic Scanner HUD.
+            Identify the main object, device, text, or scene in this camera frame.
+            Reply with ONLY 3 to 5 ultra-concise key: value readout lines (no markdown bullets or asterisks), like:
+            TARGET: <short name>
+            TYPE: <category/model>
+            STATUS: <condition/observation>
+            SPEC: <notable detail or readable text>
+            NOTE: <brief witty 1-sentence tactical readout>
+        """.trimIndent()
+        return agentClient.analyzeScreenshot(jpegBase64, prompt, _uiState.value.selectedLanguage)
+    }
+
+    fun triggerProtocol(protocol: StarkProtocol, onSpeakReply: (String) -> Unit = {}) {
+        submitCommand(
+            rawCommand = protocol.title,
+            onSpeakReply = onSpeakReply
+        )
     }
 
     fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
@@ -150,12 +210,12 @@ class JarvisSession private constructor(context: Context) {
         return enabledNow
     }
 
-    fun postSystemNote(note: String) {
+    fun postSystemNote(note: String, isError: Boolean = true) {
         _uiState.update { current ->
             current.copy(
                 entries = current.entries + ChatEntry.Assistant(
                     text = note,
-                    isError = true
+                    isError = isError
                 )
             )
         }
@@ -182,8 +242,21 @@ class JarvisSession private constructor(context: Context) {
         forceSpeak: Boolean = false,
         onFinished: (String) -> Unit = {},
         onSpeakReply: (String) -> Unit = {}
+    ) = submitCommandCandidates(
+        candidates = listOf(rawCommand),
+        forceSpeak = forceSpeak,
+        onFinished = onFinished,
+        onSpeakReply = onSpeakReply
+    )
+
+    fun submitCommandCandidates(
+        candidates: List<String>,
+        forceSpeak: Boolean = false,
+        onFinished: (String) -> Unit = {},
+        onSpeakReply: (String) -> Unit = {}
     ) {
-        val prompt = rawCommand.trim()
+        val cleanedCandidates = candidates.map { it.trim() }.filter { it.isNotEmpty() }
+        val prompt = cleanedCandidates.firstOrNull().orEmpty()
         if (prompt.isEmpty() || _uiState.value.isRunning) {
             onFinished("")
             return
@@ -203,8 +276,8 @@ class JarvisSession private constructor(context: Context) {
         activeJob = scope.launch {
             ArcReactorState.setMode(ReactorMode.PROCESSING)
             glyphController.onThinkingStarted()
-            val fastResult = fastRouter.tryExecute(
-                rawInput = prompt,
+            val fastResult = fastRouter.tryExecuteCandidates(
+                candidates = cleanedCandidates,
                 onToolCompleted = { record ->
                     _uiState.update { current ->
                         current.copy(liveToolCalls = current.liveToolCalls + record)
@@ -213,6 +286,10 @@ class JarvisSession private constructor(context: Context) {
             )
 
             if (fastResult != null) {
+                if (fastResult.openDiagnosticScan) {
+                    _openScanEvents.tryEmit(Unit)
+                }
+
                 _uiState.update { current ->
                     current.copy(
                         entries = current.entries + ChatEntry.Assistant(
@@ -228,18 +305,18 @@ class JarvisSession private constructor(context: Context) {
 
                 agentClient.recordExternalTurn(prompt, fastResult.toolCall, fastResult.reply)
 
-                if ((forceSpeak || _uiState.value.ttsEnabled) && fastResult.reply.isNotBlank()) {
+                if (!fastResult.silent && (forceSpeak || _uiState.value.ttsEnabled) && fastResult.reply.isNotBlank()) {
                     onSpeakReply(fastResult.reply)
                 } else {
                     ArcReactorState.setMode(ReactorMode.IDLE)
-                    glyphController.onIdle()
+                    if (!fastResult.silent) glyphController.onIdle()
                 }
                 onFinished(fastResult.reply)
                 return@launch
             }
 
             if (!apiKeyManager.hasApiKey()) {
-                val lockedMsg = "AI chat is locked in offline mode. Add your Gemini API key to unlock natural-language commands (local controls like flashlight, Wi-Fi panel, timers, and apps still work)."
+                val lockedMsg = "AI chat is locked in offline mode. Add your Gemini API key to unlock natural-language commands (local controls & Stark Protocols still work)."
                 _uiState.update { current ->
                     current.copy(
                         entries = current.entries + ChatEntry.Assistant(
@@ -285,11 +362,11 @@ class JarvisSession private constructor(context: Context) {
                 )
             }
 
-            if ((forceSpeak || _uiState.value.ttsEnabled) && result.reply.isNotBlank()) {
+            if (!result.silent && (forceSpeak || _uiState.value.ttsEnabled) && result.reply.isNotBlank()) {
                 onSpeakReply(result.reply)
             } else {
                 ArcReactorState.setMode(ReactorMode.IDLE)
-                glyphController.onIdle()
+                if (!result.silent) glyphController.onIdle()
             }
             onFinished(result.reply)
         }

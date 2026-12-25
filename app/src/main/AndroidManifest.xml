@@ -25,17 +25,31 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- In-app OTA APK updater -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Diagnostic Scan CameraX HUD -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Barn Door Protocol: optional Do Not Disturb control -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Veronica Protocol: optional last-known emergency coordinates -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
-    <!-- Optional hardware feature so devices without a torch can still install the app -->
+    <!-- Optional hardware features so devices without torch/camera can still install -->
     <uses-feature
         android:name="android.hardware.camera.flash"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
-    <!-- Android 11+ package visibility for apps, speech, TTS, alarms/timers, dialer, email, web, YouTube, and WhatsApp -->
+    <!-- Android 11+ package visibility for apps, speech, TTS, alarms/timers, dialer, email, web, YouTube, music, and WhatsApp -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_MUSIC" />
         </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />

@@ -554,14 +554,15 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     releaseRecognizer()
                     isListeningLocal = false
                     session.setListening(false)
-                    val spoken = results
+                    val candidates = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.trim()
-                    if (!spoken.isNullOrEmpty()) {
-                        transcriptText?.text = "“$spoken”"
-                        session.submitCommand(
-                            rawCommand = spoken,
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    if (candidates.isNotEmpty()) {
+                        transcriptText?.text = "“${candidates.first()}”"
+                        session.submitCommandCandidates(
+                            candidates = candidates,
                             forceSpeak = true,
                             onFinished = {
                                 WakeWordService.resumeAfterExternalMic(this@JarvisNowBarService)
@@ -596,7 +597,16 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang.sttLocaleTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("en-IN", "hi-IN")
+                )
+            }
         }
         isListeningLocal = true
         session.setListening(true)

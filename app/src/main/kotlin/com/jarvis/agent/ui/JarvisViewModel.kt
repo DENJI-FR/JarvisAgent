@@ -8,6 +8,13 @@ import com.jarvis.agent.agent.CommandAlias
 import com.jarvis.agent.agent.CommandAliasStore
 import com.jarvis.agent.agent.JarvisSession
 import com.jarvis.agent.agent.JarvisUiState
+import com.jarvis.agent.ai.AiMatrix
+import com.jarvis.agent.data.AppFontFamily
+import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.GlyphVibe
+import com.jarvis.agent.data.MicSensitivity
+import com.jarvis.agent.data.ThemePreferences
+import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.security.ApiKeyState
 import com.jarvis.agent.security.VerificationOutcome
@@ -17,6 +24,7 @@ import com.jarvis.agent.updater.AppUpdater
 import com.jarvis.agent.updater.ReleaseInfo
 import com.jarvis.agent.updater.UpdateStatus
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -28,8 +36,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val apiKeyManager = ApiKeyManager.getInstance(application)
     private val aliasStore = CommandAliasStore.getInstance(application)
     private val appUpdater = AppUpdater.getInstance(application)
+    private val themePreferences = ThemePreferences.getInstance(application)
 
     val uiState: StateFlow<JarvisUiState> = session.uiState
+    val activeMatrix: StateFlow<AiMatrix> = session.activeMatrix
+    val customization: StateFlow<CustomizationState> = themePreferences.state
+    val openScanEvents: SharedFlow<Unit> = session.openScanEvents
     val voiceLockState: StateFlow<VoiceLockState> = voiceVerifier.state
     val apiKeyState: StateFlow<ApiKeyState> = apiKeyManager.state
     val customAliases: StateFlow<List<CommandAlias>> = aliasStore.customAliases
@@ -41,6 +53,35 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
+
+    fun setCustomAccent(argb: Long?) = themePreferences.setCustomAccent(argb)
+    fun setUseDynamicColor(enabled: Boolean) = themePreferences.setUseDynamicColor(enabled)
+    fun setFontFamily(font: AppFontFamily) = themePreferences.setFontFamily(font)
+    fun setMicSensitivity(s: MicSensitivity) = themePreferences.setMicSensitivity(s)
+    fun setPauseWakeOnLowBattery(enabled: Boolean) = themePreferences.setPauseWakeOnLowBattery(enabled)
+    fun setReactiveGlyphEnabled(enabled: Boolean) = themePreferences.setReactiveGlyphEnabled(enabled)
+    fun setGlyphVibe(vibe: GlyphVibe) = themePreferences.setGlyphVibe(vibe)
+    fun resetToMatrixDefault() = themePreferences.resetToMatrixDefault()
+
+    fun submitCommandCandidates(
+        candidates: List<String>,
+        onSpeakReply: (String) -> Unit = {}
+    ) = session.submitCommandCandidates(
+        candidates = candidates,
+        onSpeakReply = onSpeakReply
+    )
+
+    fun selectMatrix(matrix: AiMatrix) {
+        session.selectMatrix(matrix)
+    }
+
+    fun triggerProtocol(protocol: StarkProtocol, onSpeakReply: (String) -> Unit = {}) {
+        session.triggerProtocol(protocol, onSpeakReply)
+    }
+
+    suspend fun analyzeDiagnosticFrame(jpegBase64: String): Result<String> {
+        return session.analyzeDiagnosticFrame(jpegBase64)
+    }
 
     fun addAlias(phrase: String, target: String) {
         aliasStore.addAliasAsync(phrase, target)

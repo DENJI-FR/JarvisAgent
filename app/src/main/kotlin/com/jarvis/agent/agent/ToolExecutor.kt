@@ -23,6 +23,8 @@ import androidx.core.content.ContextCompat
 import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.glyph.GlyphActionResult
 import com.jarvis.agent.glyph.GlyphController
+import com.jarvis.agent.protocols.StarkProtocol
+import com.jarvis.agent.protocols.StarkProtocols
 import com.jarvis.agent.service.JarvisAccessibilityService
 import com.jarvis.agent.service.JarvisNotificationListener
 import com.jarvis.agent.service.ScreenElement
@@ -47,13 +49,15 @@ import kotlin.math.roundToInt
 data class ToolExecutionResult(
     val success: Boolean,
     val output: JsonObject,
-    val summary: String
+    val summary: String,
+    val silent: Boolean = false
 )
 
 class ToolExecutor(
     private val context: Context,
     private val shizukuManager: ShizukuManager = ShizukuManager.getInstance(context),
     private val glyphController: GlyphController = GlyphController.getInstance(context),
+    val starkProtocols: StarkProtocols = StarkProtocols(context, shizukuManager, glyphController),
     var screenVisionAnalyzer: (suspend (jpegBase64: String, question: String) -> Result<String>)? = null
 ) {
 
@@ -195,6 +199,19 @@ class ToolExecutor(
                 val sender = args.stringArg("sender") ?: return missingArg("sender")
                 val replyText = args.stringArg("reply_text") ?: return missingArg("reply_text")
                 replyNotification(sender, replyText)
+            }
+
+            "execute_stark_protocol" -> {
+                val rawProtocol = args.stringArg("protocol") ?: return missingArg("protocol")
+                val protocol = StarkProtocol.fromId(rawProtocol)
+                    ?: return errorResult("Unknown protocol \"$rawProtocol\". Use house_party, clean_slate, barn_door, or veronica.")
+                val res = starkProtocols.execute(protocol)
+                ToolExecutionResult(
+                    success = res.success,
+                    output = res.jsonOutput,
+                    summary = res.protocol.title,
+                    silent = res.silent
+                )
             }
 
             "set_private_dns" -> {

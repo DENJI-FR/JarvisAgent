@@ -183,36 +183,85 @@ class GlyphController private constructor(context: Context) {
         _status.value = GlyphStatus.DISCONNECTED
     }
 
-    // ---- Reactive lifecycle hooks (ignored when a user manually holds torch/SOS/breathe/battery) ----
+    // ---- Reactive lifecycle hooks (ignored when toggle is OFF or manual hold is active) ----
+
+    @Volatile
+    var preferredPulseStyle: String = "arc_pulse"
+
+    @Volatile
+    var reactiveGlyphEnabled: Boolean = true
+
+    @Volatile
+    var preferredVibe: String = "arc_ripple"
 
     fun onListeningStarted() {
-        if (!isSupportedDevice || !ensureSessionOpen() || manualHoldActive) return
-        startArcPulse(durationMs = 20_000L, isManual = false, label = "listening")
+        if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
+        when {
+            preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 15_000L, isManual = false)
+            preferredVibe == "arc_ripple" -> startArcRipple(durationMs = 20_000L, isManual = false)
+            preferredVibe == "comet_sweep" -> startCometSweep(maxLoops = 26, isManual = false)
+            preferredVibe == "equalizer_bounce" -> startEqualizerBounce(label = "listening")
+            preferredPulseStyle == "wave" -> startCometSweep(maxLoops = 24, isManual = false)
+            preferredPulseStyle == "double_blink" -> startDoubleBlink(brightnessPct = 95, isManual = false)
+            else -> startArcPulse(durationMs = 20_000L, isManual = false, label = "listening")
+        }
     }
 
     fun onThinkingStarted() {
-        if (!isSupportedDevice || !ensureSessionOpen() || manualHoldActive) return
-        startWave(maxLoops = 40, isManual = false, label = "thinking")
+        if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
+        when {
+            preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 12_000L, isManual = false)
+            preferredVibe == "arc_ripple" -> startCometSweep(maxLoops = 36, isManual = false)
+            else -> startCometSweep(maxLoops = 40, isManual = false)
+        }
     }
 
     fun onSpeakingStarted() {
-        if (!isSupportedDevice || !ensureSessionOpen() || manualHoldActive) return
-        startSpeakingPulse()
+        if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
+        when {
+            preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 15_000L, isManual = false)
+            preferredVibe == "equalizer_bounce" -> startEqualizerBounce(label = "speaking")
+            preferredVibe == "arc_ripple" -> startSpeakingPulse()
+            preferredVibe == "comet_sweep" -> startCometSweep(maxLoops = 32, isManual = false)
+            else -> startSpeakingPulse()
+        }
     }
 
     fun onActionCompleted(success: Boolean) {
-        if (!isSupportedDevice || !ensureSessionOpen() || manualHoldActive) return
+        if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
         startDoubleBlink(brightnessPct = if (success) 85 else 100, isManual = false)
     }
 
     fun onIdle() {
         if (!isSupportedDevice || manualHoldActive) return
-        cancelAnimation()
         val gm = glyphManager ?: return
-        if (sessionOpen) {
-            runCatching { gm.turnOff() }
+        if (!sessionOpen) {
+            cancelAnimation()
+            _activePattern.value = "off"
+            return
         }
-        _activePattern.value = "off"
+        cancelAnimation()
+        animationJob = scope.launch {
+            // Brief smooth fade-out so Glyph powers down cleanly without abrupt cut.
+            for (level in listOf(0.45f, 0.22f, 0.08f, 0f)) {
+                if (!isActive) break
+                val pwm = (MAX_LIGHT * level).roundToInt()
+                if (pwm <= 0) {
+                    runCatching { gm.turnOff() }
+                } else {
+                    val frame = IntArray(PHONE_3A_CHANNEL_COUNT) { pwm }
+                    runCatching { gm.setFrameColors(frame) }
+                }
+                delay(45L)
+            }
+            _activePattern.value = "off"
+        }
+    }
+
+    fun triggerBootSweep(): Boolean {
+        if (!isSupportedDevice || !ensureSessionOpen()) return false
+        startBootSweep()
+        return true
     }
 
     // ---- Explicit user/tool commands ----
@@ -238,7 +287,22 @@ class GlyphController private constructor(context: Context) {
     fun setPattern(pattern: String): GlyphActionResult {
         val normalized = pattern.trim().lowercase()
         return when (normalized) {
-            "arc_pulse", "pulse", "listening" -> {
+            "arc_ripple", "ripple" -> {
+                if (!checkReadyOrError("arc_ripple").success) return checkReadyOrError("arc_ripple")
+                startArcRipple(durationMs = 12_000L, isManual = true)
+                GlyphActionResult(true, "Glyph arc ripple active.", pattern = "arc_ripple")
+            }
+            "equalizer_bounce", "equalizer", "eq" -> {
+                if (!checkReadyOrError("equalizer_bounce").success) return checkReadyOrError("equalizer_bounce")
+                startEqualizerBounce(label = "equalizer_bounce", isManual = true)
+                GlyphActionResult(true, "Glyph equalizer bounce active.", pattern = "equalizer_bounce")
+            }
+            "comet_sweep", "comet" -> {
+                if (!checkReadyOrError("comet_sweep").success) return checkReadyOrError("comet_sweep")
+                startCometSweep(maxLoops = 12, isManual = true)
+                GlyphActionResult(true, "Glyph comet sweep active.", pattern = "comet_sweep")
+            }
+            "arc_pulse", "pulse", "classic_pulse", "listening" -> {
                 if (!checkReadyOrError("arc_pulse").success) return checkReadyOrError("arc_pulse")
                 startArcPulse(durationMs = 60_000L, isManual = true, label = "arc_pulse")
                 GlyphActionResult(true, "Glyph arc pulse active.", pattern = "arc_pulse")
@@ -258,13 +322,28 @@ class GlyphController private constructor(context: Context) {
                 startDoubleBlink(brightnessPct = 100, isManual = false)
                 GlyphActionResult(true, "Glyph double-blink triggered.", pattern = "double_blink")
             }
+            "house_party", "party", "light_show" -> {
+                if (!checkReadyOrError("house_party").success) return checkReadyOrError("house_party")
+                startHousePartyShow()
+                GlyphActionResult(true, "Multi-zone Glyph party light show engaged.", pattern = "house_party")
+            }
+            "ultron_flash", "crimson_flash" -> {
+                if (!checkReadyOrError("ultron_flash").success) return checkReadyOrError("ultron_flash")
+                startUltronFlash(durationMs = 10_000L, isManual = true)
+                GlyphActionResult(true, "Ultron jagged flash pattern active.", pattern = "ultron_flash")
+            }
+            "boot_sweep", "sweep" -> {
+                if (!checkReadyOrError("boot_sweep").success) return checkReadyOrError("boot_sweep")
+                startBootSweep()
+                GlyphActionResult(true, "Glyph boot sweep triggered.", pattern = "boot_sweep")
+            }
             "torch", "solid", "on" -> setSolidLight(100, label = "torch")
             "dim", "night", "night_light" -> setSolidLight(18, label = "dim")
             "sos" -> startSos()
             "off" -> turnOff()
             else -> GlyphActionResult(
                 success = false,
-                message = "Unknown Glyph pattern \"$pattern\". Use arc_pulse, wave, breathe, double_blink, torch, dim, sos, or off.",
+                message = "Unknown Glyph pattern \"$pattern\". Use arc_pulse, wave, breathe, double_blink, house_party, ultron_flash, torch, dim, sos, or off.",
                 supported = isSupportedDevice
             )
         }
@@ -465,6 +544,180 @@ class GlyphController private constructor(context: Context) {
                 // Smooth fallback if animate() isn't accepted in a specific firmware build.
                 startArcPulse(durationMs = 120_000L, isManual = true, label = "breathe")
             }
+        }
+    }
+
+    private fun startArcRipple(durationMs: Long, isManual: Boolean) {
+        val gm = glyphManager ?: return
+        cancelAnimation()
+        manualHoldActive = isManual
+        _activePattern.value = "arc_ripple"
+        animationJob = scope.launch {
+            val deadline = System.currentTimeMillis() + durationMs
+            val center = (C_END - C_START) / 2
+            var radius = 0
+            while (isActive && System.currentTimeMillis() < deadline) {
+                val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                for (i in C_START..C_END) {
+                    val dist = kotlin.math.abs((i - C_START) - center)
+                    val delta = kotlin.math.abs(dist - radius)
+                    if (delta <= 2) {
+                        val falloff = 1f - delta * 0.32f
+                        frame[i] = (MAX_LIGHT * falloff).roundToInt()
+                    }
+                }
+                val outerWave = (radius.toFloat() / 10f).coerceIn(0f, 1f)
+                val abPwm = (MAX_LIGHT * (0.18f + 0.72f * outerWave)).roundToInt()
+                for (i in A_START..A_END) frame[i] = abPwm
+                for (i in B_START..B_END) frame[i] = abPwm
+                runCatching { gm.setFrameColors(frame) }
+                radius = (radius + 1) % 11
+                delay(75L)
+            }
+            if (isManual) manualHoldActive = false
+            runCatching { gm.turnOff() }
+            _activePattern.value = "off"
+        }
+    }
+
+    private fun startEqualizerBounce(label: String, isManual: Boolean = false) {
+        val gm = glyphManager ?: return
+        cancelAnimation()
+        manualHoldActive = isManual
+        _activePattern.value = label
+        animationJob = scope.launch {
+            var step = 0
+            val deadline = if (isManual) System.currentTimeMillis() + 8_000L else Long.MAX_VALUE
+            while (isActive && System.currentTimeMillis() < deadline) {
+                val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                val leftBars = (2 + ((kotlin.math.sin(step * 0.85) + 1.0) * 4.0)).roundToInt().coerceIn(1, 9)
+                val rightBars = (2 + ((kotlin.math.cos(step * 1.15) + 1.0) * 4.0)).roundToInt().coerceIn(1, 9)
+                for (i in 0 until leftBars) frame[C_START + i] = MAX_LIGHT
+                for (i in 0 until rightBars) frame[C_END - i] = MAX_LIGHT
+                val aVal = (MAX_LIGHT * (0.25f + 0.7f * ((step % 3) / 2f))).roundToInt()
+                val bVal = (MAX_LIGHT * (0.35f + 0.65f * (((step + 1) % 3) / 2f))).roundToInt()
+                for (i in A_START..A_END) frame[i] = aVal
+                for (i in B_START..B_END) frame[i] = bVal
+                runCatching { gm.setFrameColors(frame) }
+                step++
+                delay(90L)
+            }
+            if (isManual) {
+                manualHoldActive = false
+                runCatching { gm.turnOff() }
+                _activePattern.value = "off"
+            }
+        }
+    }
+
+    private fun startCometSweep(maxLoops: Int, isManual: Boolean) {
+        val gm = glyphManager ?: return
+        cancelAnimation()
+        manualHoldActive = isManual
+        _activePattern.value = "comet_sweep"
+        animationJob = scope.launch {
+            val totalPositions = (C_END - C_START + 1)
+            for (loop in 0 until maxLoops) {
+                if (!isActive) break
+                for (head in 0 until totalPositions) {
+                    if (!isActive) break
+                    val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                    for (tail in 0..6) {
+                        val idx = (head - tail + totalPositions) % totalPositions
+                        val fade = (1f - tail * 0.14f).coerceAtLeast(0.05f)
+                        frame[C_START + idx] = (MAX_LIGHT * fade).roundToInt()
+                    }
+                    val bIdx = B_START + (head % (B_END - B_START + 1))
+                    frame[bIdx] = MAX_LIGHT
+                    runCatching { gm.setFrameColors(frame) }
+                    delay(36L)
+                }
+            }
+            if (isManual) manualHoldActive = false
+            runCatching { gm.turnOff() }
+            _activePattern.value = "off"
+        }
+    }
+
+    private fun startHousePartyShow() {
+        val gm = glyphManager ?: return
+        cancelAnimation()
+        manualHoldActive = true
+        _activePattern.value = "house_party"
+        animationJob = scope.launch {
+            val totalSteps = 56
+            for (step in 0 until totalSteps) {
+                if (!isActive) break
+                val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                val beat = step % 4
+                val cPos = (step * 2) % (C_END - C_START + 1)
+                val cPosOpp = (cPos + 10) % (C_END - C_START + 1)
+                for (d in 0..3) {
+                    frame[C_START + ((cPos + d) % (C_END - C_START + 1))] = (MAX_LIGHT * (1f - d * 0.22f)).roundToInt()
+                    frame[C_START + ((cPosOpp + d) % (C_END - C_START + 1))] = (MAX_LIGHT * (0.9f - d * 0.2f)).roundToInt()
+                }
+                val aVal = if (beat == 0 || beat == 2) MAX_LIGHT else (MAX_LIGHT * 0.2f).roundToInt()
+                val bVal = if (beat == 1 || beat == 3) MAX_LIGHT else (MAX_LIGHT * 0.25f).roundToInt()
+                for (i in A_START..A_END) frame[i] = aVal
+                for (i in B_START..B_END) frame[i] = bVal
+                runCatching { gm.setFrameColors(frame) }
+                delay(120L)
+            }
+            manualHoldActive = false
+            runCatching { gm.turnOff() }
+            _activePattern.value = "off"
+        }
+    }
+
+    private fun startUltronFlash(durationMs: Long, isManual: Boolean) {
+        val gm = glyphManager ?: return
+        cancelAnimation()
+        manualHoldActive = isManual
+        _activePattern.value = "ultron_flash"
+        animationJob = scope.launch {
+            val deadline = System.currentTimeMillis() + durationMs
+            val sequence = listOf(80L, 55L, 45L, 110L, 50L, 180L)
+            var idx = 0
+            while (isActive && System.currentTimeMillis() < deadline) {
+                val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                val high = (idx % 2 == 0)
+                if (high) {
+                    for (i in A_START..A_END) frame[i] = if ((i + idx) % 2 == 0) MAX_LIGHT else (MAX_LIGHT * 0.15f).roundToInt()
+                    for (i in B_START..B_END) frame[i] = MAX_LIGHT
+                    for (i in C_START..C_END) frame[i] = if (i % 3 == idx % 3) MAX_LIGHT else (MAX_LIGHT * 0.1f).roundToInt()
+                }
+                runCatching { gm.setFrameColors(frame) }
+                delay(sequence[idx % sequence.size])
+                idx++
+            }
+            if (isManual) manualHoldActive = false
+            runCatching { gm.turnOff() }
+            _activePattern.value = "off"
+        }
+    }
+
+    private fun startBootSweep() {
+        val gm = glyphManager ?: return
+        cancelAnimation()
+        _activePattern.value = "boot_sweep"
+        animationJob = scope.launch {
+            val steps = 16
+            for (s in 0..steps) {
+                if (!isActive) break
+                val progress = s.toFloat() / steps.toFloat()
+                val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                val aCount = ((A_END - A_START + 1) * progress).roundToInt()
+                val bCount = ((B_END - B_START + 1) * progress).roundToInt()
+                val cCount = ((C_END - C_START + 1) * progress).roundToInt()
+                for (i in 0 until aCount) frame[A_START + i] = MAX_LIGHT
+                for (i in 0 until bCount) frame[B_START + i] = MAX_LIGHT
+                for (i in 0 until cCount) frame[C_START + i] = MAX_LIGHT
+                runCatching { gm.setFrameColors(frame) }
+                delay(70L)
+            }
+            delay(180L)
+            runCatching { gm.turnOff() }
+            _activePattern.value = "off"
         }
     }
 
