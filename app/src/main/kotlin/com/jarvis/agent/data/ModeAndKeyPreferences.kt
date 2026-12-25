@@ -54,7 +54,8 @@ data class ModesAndKeyState(
     val essentialKeyScanCode: Int = 0,
     val essentialKeyTriggerMode: EssentialKeyTriggerMode = EssentialKeyTriggerMode.SINGLE_PRESS,
     val detectingEssentialKey: Boolean = false,
-    val essentialKeyNote: String = ""
+    val essentialKeyNote: String = "",
+    val lastKeyEventDebug: String = ""
 ) {
     val hasDetectedKey: Boolean
         get() = essentialKeyScanCode > 0 ||
@@ -247,13 +248,24 @@ class ModeAndKeyPreferences private constructor(context: Context) {
         )
     }
 
+    fun recordLastKeyEvent(source: String, keyCode: Int, scanCode: Int, action: Int) {
+        val actionLabel = when (action) {
+            KeyEvent.ACTION_DOWN -> "DOWN"
+            KeyEvent.ACTION_UP -> "UP"
+            else -> action.toString()
+        }
+        _state.value = _state.value.copy(
+            lastKeyEventDebug = "Last key ($source): keyCode=$keyCode, scanCode=$scanCode, action=$actionLabel"
+        )
+    }
+
     fun saveDetectedEssentialKey(keyCode: Int, scanCode: Int) {
         _state.value = _state.value.copy(
             essentialKeyEnabled = true,
             essentialKeyCode = keyCode,
             essentialKeyScanCode = scanCode,
             detectingEssentialKey = false,
-            essentialKeyNote = "Captured Essential Key (keyCode=$keyCode, scanCode=$scanCode)."
+            essentialKeyNote = "Detected: keyCode=$keyCode, scanCode=$scanCode"
         )
         scope.launch {
             runCatching {

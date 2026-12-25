@@ -120,6 +120,7 @@ fun VoiceHudScreen(
     activeMatrix: AiMatrix,
     encryptionState: AppEncryptionState,
     modesState: ModesAndKeyState,
+    accessibilityConnected: Boolean,
     shizukuReady: Boolean,
     essentialShizukuNote: String,
     customization: CustomizationState,
@@ -212,6 +213,7 @@ fun VoiceHudScreen(
 
         EssentialKeyCard(
             modesState = modesState,
+            accessibilityConnected = accessibilityConnected,
             shizukuReady = shizukuReady,
             essentialShizukuNote = essentialShizukuNote,
             onEnabledToggle = onEssentialKeyEnabledToggle,

@@ -182,14 +182,26 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         if (!::modePrefs.isInitialized) return super.onKeyEvent(event)
         val state = modePrefs.state.value
 
+        // Always record live key event diagnostics (including KEYCODE_UNKNOWN == 0).
+        android.util.Log.d(
+            "JarvisKeyDebug",
+            "onKeyEvent(a11y): keyCode=${event.keyCode} scanCode=${event.scanCode} action=${event.action} repeat=${event.repeatCount}"
+        )
+        modePrefs.recordLastKeyEvent(
+            source = "a11y",
+            keyCode = event.keyCode,
+            scanCode = event.scanCode,
+            action = event.action
+        )
+
         // Never intercept standard system hardware buttons so users can't lock themselves out.
         if (IGNORED_SYSTEM_KEYCODES.contains(event.keyCode)) {
             return super.onKeyEvent(event)
         }
 
-        // 1. Live "Detect Essential Key" capture mode
+        // 1. Live "Detect Essential Key" capture mode — explicitly accepts KEYCODE_UNKNOWN (0) + raw scanCode.
         if (state.detectingEssentialKey) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
                 justCapturedDetectKey = true
                 modePrefs.saveDetectedEssentialKey(event.keyCode, event.scanCode)
                 performCrispHaptic()
@@ -197,7 +209,7 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                     runCatching {
                         Toast.makeText(
                             this,
-                            "Essential Key saved (code=${event.keyCode}, scan=${event.scanCode})",
+                            "Detected: keyCode=${event.keyCode}, scanCode=${event.scanCode}",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -215,8 +227,8 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             return super.onKeyEvent(event)
         }
 
-        // Match exact captured scanCode (preferred when OS emits KEYCODE_UNKNOWN) or exact keyCode.
-        val matchesSavedKey = if (state.essentialKeyScanCode > 0 && event.scanCode > 0) {
+        // Match exact captured scanCode (works for KEYCODE_UNKNOWN == 0) or non-zero keyCode.
+        val matchesSavedKey = if (state.essentialKeyScanCode > 0) {
             event.scanCode == state.essentialKeyScanCode
         } else {
             state.essentialKeyCode != KeyEvent.KEYCODE_UNKNOWN && event.keyCode == state.essentialKeyCode
@@ -882,11 +894,8 @@ class JarvisAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         private val IGNORED_SYSTEM_KEYCODES = setOf(
             KeyEvent.KEYCODE_VOLUME_UP,
             KeyEvent.KEYCODE_VOLUME_DOWN,
-            KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER,
-            KeyEvent.KEYCODE_BACK,
-            KeyEvent.KEYCODE_HOME,
-            KeyEvent.KEYCODE_APP_SWITCH
+            KeyEvent.KEYCODE_BACK
         )
 
         private val _instance = MutableStateFlow<JarvisAccessibilityService?>(null)

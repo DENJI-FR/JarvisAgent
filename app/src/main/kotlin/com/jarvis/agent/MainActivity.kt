@@ -613,6 +613,32 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         )
     }
 
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val prefs = com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(this)
+        val state = prefs.state.value
+        if (state.detectingEssentialKey) {
+            android.util.Log.d(
+                "JarvisKeyDebug",
+                "dispatchKeyEvent(app): keyCode=${event.keyCode} scanCode=${event.scanCode} action=${event.action}"
+            )
+            prefs.recordLastKeyEvent(
+                source = "app",
+                keyCode = event.keyCode,
+                scanCode = event.scanCode,
+                action = event.action
+            )
+            val ignored = event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_POWER ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_BACK
+            if (!ignored && event.action == android.view.KeyEvent.ACTION_DOWN) {
+                prefs.saveDetectedEssentialKey(event.keyCode, event.scanCode)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

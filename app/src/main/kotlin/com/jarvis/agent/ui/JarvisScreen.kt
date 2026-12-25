@@ -320,6 +320,7 @@ fun JarvisRootShell(
                     activeMatrix = activeMatrix,
                     encryptionState = encryptionState,
                     modesState = modesState,
+                    accessibilityConnected = serviceConnected,
                     shizukuReady = shizukuRunning && shizukuAuthorized && shizukuBound,
                     essentialShizukuNote = essentialShizukuNote,
                     customization = customization,

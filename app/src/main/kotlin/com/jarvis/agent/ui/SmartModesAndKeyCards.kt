@@ -334,6 +334,7 @@ private fun ModeToggleChip(
 @Composable
 fun EssentialKeyCard(
     modesState: ModesAndKeyState,
+    accessibilityConnected: Boolean,
     shizukuReady: Boolean,
     essentialShizukuNote: String,
     onEnabledToggle: (Boolean) -> Unit,
@@ -376,7 +377,7 @@ fun EssentialKeyCard(
                     )
                     Text(
                         text = if (modesState.hasDetectedKey) {
-                            "Mapped: keyCode=${modesState.essentialKeyCode}, scan=${modesState.essentialKeyScanCode}"
+                            "Detected: keyCode=${modesState.essentialKeyCode}, scanCode=${modesState.essentialKeyScanCode}"
                         } else {
                             "Tap 'Detect Essential Key' to map physical button"
                         },
@@ -498,6 +499,19 @@ fun EssentialKeyCard(
                     color = JarvisColors.Accent
                 )
             }
+
+            val diagText = when {
+                !accessibilityConnected -> "AccessibilityService not connected (toggle OFF/ON in Settings after updating)"
+                modesState.lastKeyEventDebug.isNotBlank() -> modesState.lastKeyEventDebug
+                modesState.detectingEssentialKey -> "Listening for raw hardware keyEvent (incl. keyCode=0)…"
+                else -> "AccessibilityService connected · waiting for keyEvent"
+            }
+            Text(
+                text = diagText,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                color = if (!accessibilityConnected) JarvisColors.WarningAmber else JarvisColors.TextSecondary
+            )
 
             Text(
                 text = "Shizuku Helper (Optional · Frees Single Press)",
