@@ -7,6 +7,8 @@ import com.jarvis.agent.data.ThemePreferences
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.ApiKeyManager
+import com.jarvis.agent.security.AppEncryptionState
+import com.jarvis.agent.security.EncryptedChatStore
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ReactorMode
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +77,7 @@ class JarvisSession private constructor(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val apiKeyManager = ApiKeyManager.getInstance(appContext)
+    private val encryptedChatStore = EncryptedChatStore.getInstance(appContext)
     private val aliasStore = CommandAliasStore.getInstance(appContext)
     private val matrixManager = AiMatrixManager.getInstance(appContext)
     private val themePreferences = ThemePreferences.getInstance(appContext)
@@ -89,6 +92,7 @@ class JarvisSession private constructor(context: Context) {
     )
 
     val activeMatrix: StateFlow<AiMatrix> = matrixManager.activeMatrix
+    val encryptionState: StateFlow<AppEncryptionState> = encryptedChatStore.state
 
     private val _openScanEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val openScanEvents: SharedFlow<Unit> = _openScanEvents.asSharedFlow()
@@ -126,11 +130,55 @@ class JarvisSession private constructor(context: Context) {
 
     fun prewarm() {
         scope.launch {
-            apiKeyManager.initialize()
-            aliasStore.initialize()
-            matrixManager.initialize()
-            themePreferences.initialize()
-            agentClient.prewarmConnection()
+            runCatching { apiKeyManager.initialize() }
+            val restored = runCatching { encryptedChatStore.loadEntriesAndSettings() }
+                .getOrElse { emptyList() }
+            aliasStore.encryptionEnabled = encryptedChatStore.state.value.encryptionEnabled
+            if (restored.isNotEmpty() && _uiState.value.entries.isEmpty()) {
+                _uiState.update { it.copy(entries = restored) }
+            }
+            runCatching { aliasStore.initialize() }
+            runCatching { matrixManager.initialize() }
+            runCatching { themePreferences.initialize() }
+            runCatching { agentClient.prewarmConnection() }
+        }
+    }
+
+    fun setEncryptionEnabled(enabled: Boolean) {
+        scope.launch {
+            val currentEntries = _uiState.value.entries
+            encryptedChatStore.setEncryptionEnabled(enabled, currentEntries)
+            aliasStore.reEncryptIfNeeded(enabled)
+        }
+    }
+
+    fun setBlockScreenshots(enabled: Boolean) {
+        scope.launch {
+            encryptedChatStore.setBlockScreenshots(enabled)
+        }
+    }
+
+    fun wipeEncryptedHistory() {
+        activeJob?.cancel()
+        activeJob = null
+        scope.launch {
+            runCatching { agentClient.clearHistory() }
+            encryptedChatStore.wipeAllChats()
+        }
+        _uiState.update { current ->
+            current.copy(
+                entries = emptyList(),
+                isRunning = false,
+                statusLine = "",
+                liveToolCalls = emptyList()
+            )
+        }
+    }
+
+    private fun persistEntriesAsync() {
+        val snapshot = _uiState.value.entries
+        scope.launch {
+            encryptedChatStore.saveEntries(snapshot)
         }
     }
 
@@ -219,13 +267,15 @@ class JarvisSession private constructor(context: Context) {
                 )
             )
         }
+        persistEntriesAsync()
     }
 
     fun clearConversation() {
         activeJob?.cancel()
         activeJob = null
         scope.launch {
-            agentClient.clearHistory()
+            runCatching { agentClient.clearHistory() }
+            encryptedChatStore.wipeAllChats()
         }
         _uiState.update { current ->
             current.copy(
@@ -272,6 +322,7 @@ class JarvisSession private constructor(context: Context) {
                 liveToolCalls = emptyList()
             )
         }
+        persistEntriesAsync()
 
         activeJob = scope.launch {
             ArcReactorState.setMode(ReactorMode.PROCESSING)
@@ -302,6 +353,7 @@ class JarvisSession private constructor(context: Context) {
                         liveToolCalls = emptyList()
                     )
                 }
+                persistEntriesAsync()
 
                 agentClient.recordExternalTurn(prompt, fastResult.toolCall, fastResult.reply)
 
@@ -329,6 +381,7 @@ class JarvisSession private constructor(context: Context) {
                         liveToolCalls = emptyList()
                     )
                 }
+                persistEntriesAsync()
                 ArcReactorState.setMode(ReactorMode.IDLE)
                 glyphController.onIdle()
                 onFinished(lockedMsg)
@@ -361,6 +414,7 @@ class JarvisSession private constructor(context: Context) {
                     liveToolCalls = emptyList()
                 )
             }
+            persistEntriesAsync()
 
             if (!result.silent && (forceSpeak || _uiState.value.ttsEnabled) && result.reply.isNotBlank()) {
                 onSpeakReply(result.reply)

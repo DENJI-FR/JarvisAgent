@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jarvis.agent.security.AppCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,9 +33,12 @@ data class CommandAlias(
 /**
  * Local DataStore-backed custom phrase aliases so users can teach instant shortcuts
  * (e.g., "bedtime" -> "lockdown" or "night lights" -> "glyph off") via chat or the HUD tab.
+ * Encrypts saved aliases with Tink AES256-GCM when app encryption is enabled.
  */
-class CommandAliasStore private constructor(private val context: Context) {
+class CommandAliasStore private constructor(context: Context) {
 
+    private val appContext = context.applicationContext
+    private val cipher = AppCipher.getInstance(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -44,22 +48,46 @@ class CommandAliasStore private constructor(private val context: Context) {
     @Volatile
     private var loaded = false
 
+    @Volatile
+    var encryptionEnabled: Boolean = true
+
     suspend fun initialize() {
         if (loaded) return
-        val raw = try {
-            context.aliasDataStore.data.first()[KEY_ALIASES_JSON]
-        } catch (_: Exception) {
+        val rawStored = try {
+            appContext.aliasDataStore.data.first()[KEY_ALIASES_JSON]
+        } catch (_: Throwable) {
             null
         }
-        if (!raw.isNullOrBlank()) {
-            val decoded = try {
-                json.decodeFromString<List<CommandAlias>>(raw)
-            } catch (_: Exception) {
-                emptyList()
+        if (!rawStored.isNullOrBlank()) {
+            val rawJson = if (rawStored.startsWith(ENC_PREFIX)) {
+                cipher.decrypt(rawStored.removePrefix(ENC_PREFIX), ALIAS_AAD)
+            } else {
+                rawStored
             }
-            _customAliases.value = decoded.filter { it.phrase.isNotBlank() && it.targetCommand.isNotBlank() }
+            if (!rawJson.isNullOrBlank()) {
+                val decoded = try {
+                    json.decodeFromString<List<CommandAlias>>(rawJson)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                val clean = decoded.filter { it.phrase.isNotBlank() && it.targetCommand.isNotBlank() }
+                _customAliases.value = clean
+                // Silently migrate legacy plaintext aliases to encrypted ciphertext when encryption is ON.
+                if (encryptionEnabled && !rawStored.startsWith(ENC_PREFIX) && clean.isNotEmpty()) {
+                    persist(clean)
+                }
+            }
         }
         loaded = true
+    }
+
+    suspend fun reEncryptIfNeeded(enabled: Boolean) {
+        encryptionEnabled = enabled
+        if (!loaded) {
+            initialize()
+        } else {
+            persist(_customAliases.value)
+        }
     }
 
     fun resolve(normalizedPhrase: String): String? {
@@ -108,15 +136,23 @@ class CommandAliasStore private constructor(private val context: Context) {
         _customAliases.value = list
         try {
             val encoded = json.encodeToString(list)
-            context.aliasDataStore.edit { prefs ->
-                prefs[KEY_ALIASES_JSON] = encoded
+            val storedValue = if (encryptionEnabled) {
+                val ciphertext = cipher.encrypt(encoded, ALIAS_AAD)
+                if (ciphertext != null) "$ENC_PREFIX$ciphertext" else return
+            } else {
+                encoded
             }
-        } catch (_: Exception) {
+            appContext.aliasDataStore.edit { prefs ->
+                prefs[KEY_ALIASES_JSON] = storedValue
+            }
+        } catch (_: Throwable) {
             // Keep in-memory list active if DataStore write fails transiently.
         }
     }
 
     companion object {
+        private const val ENC_PREFIX = "ENC:v1:"
+        private val ALIAS_AAD = "com.jarvis.agent:command_aliases:v1".toByteArray(Charsets.UTF_8)
         private val KEY_ALIASES_JSON = stringPreferencesKey("custom_aliases_json")
 
         val BUILT_IN_ALIASES: List<CommandAlias> = listOf(

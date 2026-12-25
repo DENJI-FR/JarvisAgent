@@ -44,8 +44,8 @@ android {
         applicationId = "com.jarvis.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 208
-        versionName = "2.45"
+        versionCode = 209
+        versionName = "2.47"
 
         buildConfigField("String", "PICOVOICE_ACCESS_KEY", "\"$escapedPicovoiceKey\"")
         buildConfigField("String", "NOTHING_GLYPH_KEY", "\"$escapedGlyphKey\"")

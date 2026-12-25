@@ -91,6 +91,7 @@ import com.jarvis.agent.data.MicSensitivity
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.glyph.GlyphStatus
 import com.jarvis.agent.protocols.StarkProtocol
+import com.jarvis.agent.security.AppEncryptionState
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
@@ -106,7 +107,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * HUD Tab: AI Matrix Switcher, Material 3 Customize Look (Color Wheel & Fonts),
+ * HUD Tab: App Encryption & Privacy, AI Matrix Switcher, Material 3 Customize Look (Color Wheel & Fonts),
  * Mark-Series Suit Protocols, Diagnostic Scan HUD, Arc Reactor Chat Background,
  * Mic & Battery Care, Now Bar Pill, Notification Reader, Custom Aliases, OTA Updater,
  * Toggleable Lively Glyph Animations, and Voice Choice selector.
@@ -114,6 +115,7 @@ import kotlin.math.sin
 @Composable
 fun VoiceHudScreen(
     activeMatrix: AiMatrix,
+    encryptionState: AppEncryptionState,
     customization: CustomizationState,
     voiceSettings: VoiceSettings,
     activeVoiceLabel: String,
@@ -132,6 +134,9 @@ fun VoiceHudScreen(
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
     glyphNote: String,
+    onEncryptionToggle: (Boolean) -> Unit,
+    onBlockScreenshotsToggle: (Boolean) -> Unit,
+    onWipeEncryptedHistory: () -> Unit,
     onSelectMatrix: (AiMatrix) -> Unit,
     onCustomAccentChange: (Long?) -> Unit,
     onDynamicColorToggle: (Boolean) -> Unit,
@@ -172,6 +177,14 @@ fun VoiceHudScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        AppEncryptionCard(
+            encryptionState = encryptionState,
+            aliasCount = customAliases.size,
+            onEncryptionToggle = onEncryptionToggle,
+            onBlockScreenshotsToggle = onBlockScreenshotsToggle,
+            onWipeHistory = onWipeEncryptedHistory
+        )
+
         AiMatrixSwitcherCard(
             activeMatrix = activeMatrix,
             onSelectMatrix = onSelectMatrix

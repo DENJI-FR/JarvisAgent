@@ -56,14 +56,16 @@ fun JarvisTheme(
 ) {
     val context = LocalContext.current
     val dynamicScheme = if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        dynamicDarkColorScheme(context)
+        runCatching { dynamicDarkColorScheme(context) }.getOrNull()
     } else null
 
-    val effectiveOverride = when {
-        customAccentArgb != null -> Color(customAccentArgb.toInt())
-        dynamicScheme != null -> dynamicScheme.primary
-        else -> null
-    }
+    val effectiveOverride = runCatching {
+        when {
+            customAccentArgb != null -> Color(customAccentArgb.toInt())
+            dynamicScheme != null -> dynamicScheme.primary
+            else -> null
+        }
+    }.getOrNull()
 
     JarvisColors.activeMatrix = matrix
     JarvisColors.overrideAccent = effectiveOverride
@@ -90,9 +92,12 @@ fun JarvisTheme(
         onError = matrix.backgroundColor
     )
 
+    val safeTypography = runCatching { buildJarvisTypography(fontFamily) }
+        .getOrElse { buildJarvisTypography(AppFontFamily.MODERN_SANS) }
+
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = buildJarvisTypography(fontFamily),
+        typography = safeTypography,
         content = content
     )
 }

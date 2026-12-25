@@ -5,8 +5,9 @@
     <!-- Glyph SDK AAR declares minSdk 33; runtime-guarded to Nothing Phone (3a) on Android 14+. -->
     <uses-sdk tools:overrideLibrary="com.nothing.thirdparty" />
 
-    <!-- Network access for Gemini REST API -->
+    <!-- Network access for Gemini REST API and Boot Diagnostics connectivity check -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Microphone input for SpeechRecognizer and hands-free listening -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Hands-free foreground microphone service -->
@@ -81,6 +82,7 @@
     </queries>
 
     <application
+        android:name=".JarvisApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

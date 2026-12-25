@@ -18,6 +18,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,7 +30,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +46,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -50,6 +62,7 @@ import com.jarvis.agent.agent.VoicePreset
 import com.jarvis.agent.agent.VoiceSettingsStore
 import com.jarvis.agent.glyph.GlyphController
 import com.jarvis.agent.security.ApiKeyManager
+import com.jarvis.agent.security.CrashLogger
 import com.jarvis.agent.service.ArcReactorState
 import com.jarvis.agent.service.ArcReactorWallpaperService
 import com.jarvis.agent.service.JarvisAccessibilityService
@@ -133,20 +146,23 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
+        CrashLogger.install(this)
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            )
+        }
 
-        shizukuManager = ShizukuManager.getInstance(this).apply { initialize() }
+        shizukuManager = ShizukuManager.getInstance(this).apply { runCatching { initialize() } }
         voiceSettingsStore = VoiceSettingsStore.getInstance(this)
-        glyphController = GlyphController.getInstance(this).apply { initialize() }
-        ArcReactorState.loadTheme(this)
-        JarvisSession.getInstance(this).prewarm()
-        textToSpeech = TextToSpeech(this, this)
+        glyphController = GlyphController.getInstance(this).apply { runCatching { initialize() } }
+        runCatching { ArcReactorState.loadTheme(this) }
+        runCatching { JarvisSession.getInstance(this).prewarm() }
+        textToSpeech = runCatching { TextToSpeech(this, this) }.getOrNull()
 
-        if (viewModel.silentUpdateCheck.value) {
-            viewModel.checkForUpdates(silent = true)
+        if (runCatching { viewModel.silentUpdateCheck.value }.getOrDefault(false)) {
+            runCatching { viewModel.checkForUpdates(silent = true) }
         }
         if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
             window.decorView.post {
@@ -156,7 +172,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         setContent {
             val activeMatrix by viewModel.activeMatrix.collectAsStateWithLifecycle()
+            val encryptionState by viewModel.encryptionState.collectAsStateWithLifecycle()
             val customization by viewModel.customization.collectAsStateWithLifecycle()
+
+            // Dynamically apply/clear FLAG_SECURE so chats & commands stay hidden in Recents/screenshots when enabled.
+            LaunchedEffect(encryptionState.encryptionEnabled, encryptionState.blockScreenshots) {
+                val shouldSecure = encryptionState.encryptionEnabled && encryptionState.blockScreenshots
+                if (shouldSecure) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             JarvisTheme(
                 matrix = activeMatrix,
@@ -189,24 +216,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val availableVoices by availableVoicesState
                 val activeVoiceLabel by activeVoiceLabelState
 
+                var lastCrashReport by remember { mutableStateOf(CrashLogger.readLastCrash(this@MainActivity)) }
                 var showBootSplash by remember { mutableStateOf(true) }
                 var showDiagnosticScan by remember { mutableStateOf(false) }
                 var offlineOnlyMode by remember { mutableStateOf(false) }
                 var showApiKeySettings by remember { mutableStateOf(false) }
                 var showOnboarding by remember {
-                    mutableStateOf(!viewModel.isOnboardingCompleted())
+                    mutableStateOf(runCatching { !viewModel.isOnboardingCompleted() }.getOrDefault(false))
                 }
                 var enabledInSettings by remember {
-                    mutableStateOf(JarvisAccessibilityService.isEnabledInSettings(this@MainActivity))
+                    mutableStateOf(runCatching { JarvisAccessibilityService.isEnabledInSettings(this@MainActivity) }.getOrDefault(false))
                 }
                 var overlayGranted by remember {
-                    mutableStateOf(Settings.canDrawOverlays(this@MainActivity))
+                    mutableStateOf(runCatching { Settings.canDrawOverlays(this@MainActivity) }.getOrDefault(false))
                 }
                 var notifListenerEnabled by remember {
-                    mutableStateOf(JarvisNotificationListener.isEnabledInSettings(this@MainActivity))
+                    mutableStateOf(runCatching { JarvisNotificationListener.isEnabledInSettings(this@MainActivity) }.getOrDefault(false))
                 }
                 var shizukuInstalled by remember {
-                    mutableStateOf(isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME))
+                    mutableStateOf(runCatching { isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME) }.getOrDefault(false))
                 }
 
                 LaunchedEffect(Unit) {
@@ -219,17 +247,58 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
-                            enabledInSettings = JarvisAccessibilityService.isEnabledInSettings(this@MainActivity)
-                            overlayGranted = Settings.canDrawOverlays(this@MainActivity)
-                            notifListenerEnabled = JarvisNotificationListener.isEnabledInSettings(this@MainActivity)
-                            shizukuInstalled = isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME)
+                            enabledInSettings = runCatching { JarvisAccessibilityService.isEnabledInSettings(this@MainActivity) }.getOrDefault(false)
+                            overlayGranted = runCatching { Settings.canDrawOverlays(this@MainActivity) }.getOrDefault(false)
+                            notifListenerEnabled = runCatching { JarvisNotificationListener.isEnabledInSettings(this@MainActivity) }.getOrDefault(false)
+                            shizukuInstalled = runCatching { isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME) }.getOrDefault(false)
                             permissionsRevision.intValue++
-                            shizukuManager.refreshStatus()
+                            runCatching { shizukuManager.refreshStatus() }
                             refreshVoiceMetadata()
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                if (lastCrashReport != null) {
+                    val reportText = lastCrashReport.orEmpty()
+                    val clipboard = LocalClipboardManager.current
+                    AlertDialog(
+                        onDismissRequest = { lastCrashReport = null },
+                        containerColor = JarvisColors.Surface,
+                        titleContentColor = JarvisColors.ErrorRed,
+                        textContentColor = JarvisColors.TextSecondary,
+                        title = { Text("Last Crash Report") },
+                        text = {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(max = 320.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = reportText,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = JarvisColors.TextPrimary
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(reportText))
+                            }) {
+                                Text("Copy", color = JarvisColors.Accent)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                CrashLogger.clearLastCrash(this@MainActivity)
+                                lastCrashReport = null
+                            }) {
+                                Text("Dismiss & Clear", color = JarvisColors.TextSecondary)
+                            }
+                        }
+                    )
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -329,6 +398,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         JarvisRootShell(
                             state = state,
                             activeMatrix = activeMatrix,
+                            encryptionState = encryptionState,
                             customization = customization,
                             voiceLockState = voiceLockState,
                             voiceSettings = voiceSettings,
@@ -354,6 +424,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shizukuAuthorized = shizukuAuthorized,
                             shizukuBound = shizukuBound,
                             shizukuInstalled = shizukuInstalled,
+                            onEncryptionToggle = viewModel::setEncryptionEnabled,
+                            onBlockScreenshotsToggle = viewModel::setBlockScreenshots,
+                            onWipeEncryptedHistory = {
+                                stopSpeaking()
+                                viewModel.wipeEncryptedHistory()
+                            },
                             onSelectMatrix = { chosen ->
                                 viewModel.selectMatrix(chosen)
                                 refreshVoiceMetadata()
@@ -482,7 +558,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     BootSplashOverlay(
                         matrix = activeMatrix,
                         diagnostics = diagnostics,
-                        onTriggerGlyphSweep = { glyphController.triggerBootSweep() },
+                        onTriggerGlyphSweep = { runCatching { glyphController.triggerBootSweep() } },
                         onBootComplete = { showBootSplash = false }
                     )
                 }
@@ -498,14 +574,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         glyphLabel: String,
         glyphOk: Boolean
     ): List<BootDiagnosticItem> {
-        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-        val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 0
+        val batteryPct = runCatching {
+            val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            if (level >= 0 && scale > 0) (level * 100) / scale else 0
+        }.getOrDefault(0)
 
-        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val netCaps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        val online = netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val online = runCatching {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val netCaps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            netCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }.getOrDefault(false)
 
         return listOf(
             BootDiagnosticItem("CORE", "ONLINE", ok = true),

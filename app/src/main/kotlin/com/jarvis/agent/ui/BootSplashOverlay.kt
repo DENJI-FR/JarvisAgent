@@ -123,6 +123,7 @@ fun BootSplashOverlay(
                     val cx = size.width / 2f
                     val cy = size.height / 2f
                     val baseR = min(size.width, size.height) * 0.44f
+                    if (baseR <= 0f) return@Canvas
                     val p = smoothProgress.coerceIn(0.05f, 1f)
 
                     drawCircle(

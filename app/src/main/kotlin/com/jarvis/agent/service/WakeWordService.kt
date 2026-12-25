@@ -126,9 +126,11 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureNotificationChannel()
 
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JarvisAgent::WakeWordWork")
-            .apply { setReferenceCounted(false) }
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JarvisAgent::WakeWordWork")
+                ?.apply { setReferenceCounted(false) }
+        }.getOrNull()
 
         toneGenerator = try {
             ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
@@ -140,10 +142,19 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
-        ContextCompat.registerReceiver(this, systemStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        systemReceiversRegistered = true
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                systemStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            systemReceiversRegistered = true
+        } catch (_: Throwable) {
+            systemReceiversRegistered = false
+        }
 
-        textToSpeech = TextToSpeech(this, this)
+        textToSpeech = runCatching { TextToSpeech(this, this) }.getOrNull()
         initPorcupineIfConfigured()
     }
 
@@ -335,7 +346,9 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
                 WakeWordPhase.IDLE_OFFLINE -> engineStatusText()
                 else -> phase.label
             }
-            notificationManager.notify(NOTIFICATION_ID, buildNotification(notifText))
+            runCatching {
+                notificationManager.notify(NOTIFICATION_ID, buildNotification(notifText))
+            }
         }
     }
 
@@ -350,11 +363,15 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         val sampleRate = engine?.sampleRate ?: VoiceVerifier.SAMPLE_RATE
 
         val worker = Thread {
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
+            val minBuf = try {
+                AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+            } catch (_: Throwable) {
+                -1
+            }
             if (minBuf <= 0) {
                 wakeLoopRunning.set(false)
                 mainHandler.post {
@@ -375,14 +392,14 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             } catch (_: Throwable) {
                 wakeLoopRunning.set(false)
                 mainHandler.post {
-                    session.postSystemNote("Wake Word stopped: RECORD_AUDIO permission required.")
+                    session.postSystemNote("Wake Word stopped: RECORD_AUDIO permission or audio hardware unavailable.")
                     stopWakeService()
                 }
                 return@Thread
             }
 
             if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-                audioRecord.release()
+                runCatching { audioRecord.release() }
                 wakeLoopRunning.set(false)
                 mainHandler.post {
                     session.postSystemNote("Wake Word could not initialize the microphone.")
@@ -774,7 +791,11 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         stopWakeLoopBlocking()
         releaseCommandRecognizer()
         if (systemReceiversRegistered) {
-            runCatching { unregisterReceiver(systemStateReceiver) }
+            try {
+                unregisterReceiver(systemStateReceiver)
+            } catch (_: Throwable) {
+                // Already unregistered or not attached.
+            }
             systemReceiversRegistered = false
         }
         try {
@@ -783,10 +804,10 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             // Ignore teardown errors.
         }
         porcupine = null
-        toneGenerator?.release()
+        runCatching { toneGenerator?.release() }
         toneGenerator = null
-        textToSpeech?.stop()
-        textToSpeech?.shutdown()
+        runCatching { textToSpeech?.stop() }
+        runCatching { textToSpeech?.shutdown() }
         textToSpeech = null
         releaseWorkWakeLock()
         session.setWakeWordState(enabled = false, phase = WakeWordPhase.OFF)

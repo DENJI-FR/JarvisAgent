@@ -109,6 +109,7 @@ class ApiKeyManager private constructor(context: Context) {
         require(trimmed.isNotEmpty()) { "API key cannot be empty." }
 
         val aead = getOrCreateAead()
+            ?: throw IllegalStateException("Android Keystore encryption is unavailable on this device.")
         val plainBytes = trimmed.toByteArray(Charsets.UTF_8)
         val encoded = try {
             val cipherBytes = aead.encrypt(plainBytes, ASSOCIATED_DATA)
@@ -212,7 +213,7 @@ class ApiKeyManager private constructor(context: Context) {
 
         return try {
             val cipherBytes = Base64.decode(encoded, Base64.NO_WRAP)
-            val aead = getOrCreateAead()
+            val aead = getOrCreateAead() ?: return null
             val plainBytes = aead.decrypt(cipherBytes, ASSOCIATED_DATA)
             try {
                 String(plainBytes, Charsets.UTF_8).trim()
@@ -226,27 +227,35 @@ class ApiKeyManager private constructor(context: Context) {
         } catch (_: IllegalArgumentException) {
             runCatching { clearApiKey() }
             null
+        } catch (_: Throwable) {
+            null
         }
     }
 
-    private suspend fun getOrCreateAead(): Aead {
+    private suspend fun getOrCreateAead(): Aead? {
         aeadInstance?.let { return it }
         return cryptoMutex.withLock {
             aeadInstance?.let { return@withLock it }
-            AeadConfig.register()
-            val keysetHandle = try {
-                buildKeysetHandle()
-            } catch (_: GeneralSecurityException) {
-                // Recover cleanly if Android Keystore key was reset (e.g. device lock change).
-                appContext.getSharedPreferences(KEYSET_PREF_FILE, Context.MODE_PRIVATE)
-                    .edit()
-                    .clear()
-                    .apply()
-                buildKeysetHandle()
+            try {
+                AeadConfig.register()
+                val keysetHandle = try {
+                    buildKeysetHandle()
+                } catch (_: Throwable) {
+                    // Recover cleanly if Android Keystore key was reset (e.g. device lock change).
+                    runCatching {
+                        appContext.getSharedPreferences(KEYSET_PREF_FILE, Context.MODE_PRIVATE)
+                            .edit()
+                            .clear()
+                            .apply()
+                    }
+                    buildKeysetHandle()
+                }
+                val aead = keysetHandle.getPrimitive(Aead::class.java)
+                aeadInstance = aead
+                aead
+            } catch (_: Throwable) {
+                null
             }
-            val aead = keysetHandle.getPrimitive(Aead::class.java)
-            aeadInstance = aead
-            aead
         }
     }
 

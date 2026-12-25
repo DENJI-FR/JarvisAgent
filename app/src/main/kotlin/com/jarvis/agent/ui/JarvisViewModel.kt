@@ -17,6 +17,7 @@ import com.jarvis.agent.data.ThemePreferences
 import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.ApiKeyManager
 import com.jarvis.agent.security.ApiKeyState
+import com.jarvis.agent.security.AppEncryptionState
 import com.jarvis.agent.security.VerificationOutcome
 import com.jarvis.agent.security.VoiceLockState
 import com.jarvis.agent.security.VoiceVerifier
@@ -40,6 +41,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     val uiState: StateFlow<JarvisUiState> = session.uiState
     val activeMatrix: StateFlow<AiMatrix> = session.activeMatrix
+    val encryptionState: StateFlow<AppEncryptionState> = session.encryptionState
     val customization: StateFlow<CustomizationState> = themePreferences.state
     val openScanEvents: SharedFlow<Unit> = session.openScanEvents
     val voiceLockState: StateFlow<VoiceLockState> = voiceVerifier.state
@@ -53,6 +55,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
+
+    fun setEncryptionEnabled(enabled: Boolean) = session.setEncryptionEnabled(enabled)
+    fun setBlockScreenshots(enabled: Boolean) = session.setBlockScreenshots(enabled)
+    fun wipeEncryptedHistory() = session.wipeEncryptedHistory()
 
     fun setCustomAccent(argb: Long?) = themePreferences.setCustomAccent(argb)
     fun setUseDynamicColor(enabled: Boolean) = themePreferences.setUseDynamicColor(enabled)

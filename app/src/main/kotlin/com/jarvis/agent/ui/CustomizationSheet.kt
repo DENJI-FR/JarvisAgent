@@ -395,6 +395,7 @@ private fun HsvColorWheel(
             val cx = size.width / 2f
             val cy = size.height / 2f
             val radius = min(cx, cy)
+            if (radius <= 0f) return@Canvas
 
             drawCircle(
                 brush = Brush.sweepGradient(hueSweep, center = Offset(cx, cy)),

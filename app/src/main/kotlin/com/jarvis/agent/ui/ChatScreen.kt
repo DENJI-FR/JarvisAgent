@@ -77,6 +77,7 @@ fun ArcReactorChatBackground(
         val cx = size.width / 2f
         val cy = size.height * 0.45f
         val baseR = min(size.width, size.height) * 0.40f
+        if (baseR <= 0f) return@Canvas
         val breathSpeed = if (matrix == AiMatrix.ULTRON) 2.6f else 1.45f
         val breath = 0.5f + 0.5f * sin((tick * breathSpeed).toDouble()).toFloat()
 

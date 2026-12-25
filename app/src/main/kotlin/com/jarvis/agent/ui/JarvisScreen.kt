@@ -114,6 +114,7 @@ import com.jarvis.agent.data.GlyphVibe
 import com.jarvis.agent.data.MicSensitivity
 import com.jarvis.agent.glyph.GlyphStatus
 import com.jarvis.agent.protocols.StarkProtocol
+import com.jarvis.agent.security.AppEncryptionState
 import com.jarvis.agent.security.VoiceLockState
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
@@ -147,6 +148,7 @@ private val SAMPLE_PROMPTS = listOf(
 fun JarvisRootShell(
     state: JarvisUiState,
     activeMatrix: AiMatrix,
+    encryptionState: AppEncryptionState,
     customization: CustomizationState,
     voiceLockState: VoiceLockState,
     voiceSettings: VoiceSettings,
@@ -172,6 +174,9 @@ fun JarvisRootShell(
     shizukuAuthorized: Boolean,
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
+    onEncryptionToggle: (Boolean) -> Unit,
+    onBlockScreenshotsToggle: (Boolean) -> Unit,
+    onWipeEncryptedHistory: () -> Unit,
     onSelectMatrix: (AiMatrix) -> Unit,
     onCustomAccentChange: (Long?) -> Unit,
     onDynamicColorToggle: (Boolean) -> Unit,
@@ -298,6 +303,7 @@ fun JarvisRootShell(
 
                 AppTab.VOICE_HUD -> VoiceHudScreen(
                     activeMatrix = activeMatrix,
+                    encryptionState = encryptionState,
                     customization = customization,
                     voiceSettings = voiceSettings,
                     activeVoiceLabel = activeVoiceLabel,
@@ -316,6 +322,9 @@ fun JarvisRootShell(
                     glyphStatus = glyphStatus,
                     glyphActivePattern = glyphActivePattern,
                     glyphNote = glyphNote,
+                    onEncryptionToggle = onEncryptionToggle,
+                    onBlockScreenshotsToggle = onBlockScreenshotsToggle,
+                    onWipeEncryptedHistory = onWipeEncryptedHistory,
                     onSelectMatrix = onSelectMatrix,
                     onCustomAccentChange = onCustomAccentChange,
                     onDynamicColorToggle = onDynamicColorToggle,

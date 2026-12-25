@@ -135,12 +135,14 @@ class ThemePreferences private constructor(private val context: Context) {
             useDynamicColor = if (argb != null) false else _state.value.useDynamicColor
         )
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                if (argb == null) {
-                    prefs.remove(KEY_CUSTOM_ACCENT_ARGB)
-                } else {
-                    prefs[KEY_CUSTOM_ACCENT_ARGB] = argb
-                    prefs[KEY_DYNAMIC_COLOR] = false
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    if (argb == null) {
+                        prefs.remove(KEY_CUSTOM_ACCENT_ARGB)
+                    } else {
+                        prefs[KEY_CUSTOM_ACCENT_ARGB] = argb
+                        prefs[KEY_DYNAMIC_COLOR] = false
+                    }
                 }
             }
         }
@@ -149,8 +151,10 @@ class ThemePreferences private constructor(private val context: Context) {
     fun setUseDynamicColor(enabled: Boolean) {
         _state.value = _state.value.copy(useDynamicColor = enabled)
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs[KEY_DYNAMIC_COLOR] = enabled
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs[KEY_DYNAMIC_COLOR] = enabled
+                }
             }
         }
     }
@@ -158,8 +162,10 @@ class ThemePreferences private constructor(private val context: Context) {
     fun setFontFamily(font: AppFontFamily) {
         _state.value = _state.value.copy(fontFamily = font)
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs[KEY_FONT_FAMILY] = font.id
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs[KEY_FONT_FAMILY] = font.id
+                }
             }
         }
     }
@@ -167,8 +173,10 @@ class ThemePreferences private constructor(private val context: Context) {
     fun setMicSensitivity(sensitivity: MicSensitivity) {
         _state.value = _state.value.copy(micSensitivity = sensitivity)
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs[KEY_MIC_SENSITIVITY] = sensitivity.id
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs[KEY_MIC_SENSITIVITY] = sensitivity.id
+                }
             }
         }
     }
@@ -176,8 +184,10 @@ class ThemePreferences private constructor(private val context: Context) {
     fun setPauseWakeOnLowBattery(enabled: Boolean) {
         _state.value = _state.value.copy(pauseWakeOnLowBattery = enabled)
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs[KEY_PAUSE_LOW_BATTERY] = enabled
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs[KEY_PAUSE_LOW_BATTERY] = enabled
+                }
             }
         }
     }
@@ -185,8 +195,10 @@ class ThemePreferences private constructor(private val context: Context) {
     fun setReactiveGlyphEnabled(enabled: Boolean) {
         _state.value = _state.value.copy(reactiveGlyphEnabled = enabled)
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs[KEY_REACTIVE_GLYPH] = enabled
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs[KEY_REACTIVE_GLYPH] = enabled
+                }
             }
         }
     }
@@ -194,8 +206,10 @@ class ThemePreferences private constructor(private val context: Context) {
     fun setGlyphVibe(vibe: GlyphVibe) {
         _state.value = _state.value.copy(glyphVibe = vibe)
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs[KEY_GLYPH_VIBE] = vibe.id
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs[KEY_GLYPH_VIBE] = vibe.id
+                }
             }
         }
     }
@@ -206,9 +220,11 @@ class ThemePreferences private constructor(private val context: Context) {
             useDynamicColor = false
         )
         scope.launch {
-            context.themePrefsDataStore.edit { prefs ->
-                prefs.remove(KEY_CUSTOM_ACCENT_ARGB)
-                prefs[KEY_DYNAMIC_COLOR] = false
+            runCatching {
+                context.themePrefsDataStore.edit { prefs ->
+                    prefs.remove(KEY_CUSTOM_ACCENT_ARGB)
+                    prefs[KEY_DYNAMIC_COLOR] = false
+                }
             }
         }
     }
