@@ -428,6 +428,89 @@ class GeminiAgentClient(
         }
     }
 
+    /**
+     * Generates a crisp, witty 2-3 sentence proactive morning briefing from local context.
+     * Does not pollute chat history or invoke device tools.
+     */
+    suspend fun generateBriefing(
+        contextSummary: String,
+        language: AppLanguage = AppLanguage.AUTO_HINGLISH
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val activeKey = apiKeyProvider()?.trim().orEmpty()
+        if (activeKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No Gemini API key configured."))
+        }
+        val matrix = matrixProvider()
+        val langRule = when (language) {
+            AppLanguage.HINDI_IN -> "Speak in polished Hindi (Devanagari)."
+            AppLanguage.ENGLISH_IN -> "Speak in crisp British-butler English."
+            AppLanguage.AUTO_HINGLISH -> "Speak in crisp, natural English with subtle Stark butler poise."
+        }
+        val prompt = """
+            ${matrix.personalityInstruction}
+            Compose a crisp, lively, witty 2 to 3 sentence morning briefing meant to be spoken aloud on the user's first unlock of the day.
+            $langRule
+            Include only facts present in this live telemetry (never invent weather, meetings, or names):
+            $contextSummary
+        """.trimIndent()
+
+        try {
+            val payload = buildJsonObject {
+                putJsonArray("contents") {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            putJsonArray("parts") {
+                                add(buildJsonObject { put("text", prompt) })
+                            }
+                        }
+                    )
+                }
+                if (supportsThinkingLevel(model)) {
+                    putJsonObject("generationConfig") {
+                        putJsonObject("thinkingConfig") {
+                            put("thinkingLevel", DEFAULT_THINKING_LEVEL)
+                        }
+                    }
+                }
+            }
+            val requestBody = json.encodeToString(JsonObject.serializer(), payload)
+                .toRequestBody(JSON_MEDIA_TYPE)
+            val request = Request.Builder()
+                .url("$BASE_URL/$model:generateContent")
+                .addHeader("x-goog-api-key", activeKey)
+                .addHeader("Content-Type", "application/json")
+                .post(requestBody)
+                .build()
+
+            sharedHttpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("Briefing HTTP ${response.code}: ${extractErrorMessage(rawBody)}")
+                    )
+                }
+                val root = json.parseToJsonElement(rawBody).jsonObject
+                val text = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("content")?.jsonObject
+                    ?.get("parts")?.jsonArray
+                    ?.mapNotNull { part ->
+                        val obj = part as? JsonObject ?: return@mapNotNull null
+                        if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) null
+                        else obj["text"]?.jsonPrimitive?.content
+                    }?.joinToString(" ")?.trim().orEmpty()
+
+                if (text.isBlank()) {
+                    Result.failure(IOException("Briefing returned empty text."))
+                } else {
+                    Result.success(LEAKED_TOOL_PREFIX_REGEX.replace(text, "").trim())
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun callGenerateContent(
         apiKey: String,
         contents: List<JsonObject>,

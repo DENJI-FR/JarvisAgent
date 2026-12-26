@@ -136,6 +136,15 @@
         </service>
 
         <service
+            android:name=".monitor.SystemWatchdogService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="system_diagnostics_watchdog" />
+        </service>
+
+        <service
             android:name=".service.JarvisTileService"
             android:exported="true"
             android:icon="@drawable/ic_jarvis_tile"

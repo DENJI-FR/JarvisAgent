@@ -608,4 +608,27 @@ class StarkProtocols(
             jsonOutput = json
         )
     }
+
+    companion object {
+        /**
+         * Returns true when Gaming Mode, Study Mode, or system Do Not Disturb is active.
+         */
+        fun isProtocolDndActive(context: Context): Boolean {
+            val modes = runCatching { ModeAndKeyPreferences.getInstance(context).state.value }.getOrNull()
+            if (modes?.gamingModeActive == true || modes?.studyModeActive == true) {
+                return true
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            return nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        }
+
+        fun activeProtocolLabel(context: Context): String {
+            val modes = runCatching { ModeAndKeyPreferences.getInstance(context).state.value }.getOrNull()
+            return when {
+                modes?.gamingModeActive == true -> "Gaming Mode"
+                modes?.studyModeActive == true -> "Study Mode"
+                else -> "Do Not Disturb"
+            }
+        }
+    }
 }

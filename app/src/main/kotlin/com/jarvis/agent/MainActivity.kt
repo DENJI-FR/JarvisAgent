@@ -262,6 +262,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shizukuInstalled = runCatching { isPackageInstalled(ShizukuManager.SHIZUKU_PACKAGE_NAME) }.getOrDefault(false)
                             permissionsRevision.intValue++
                             runCatching { shizukuManager.refreshStatus() }
+                            runCatching { viewModel.refreshDiagnosticsSnapshot() }
                             refreshVoiceMetadata()
                         }
                     }
@@ -409,6 +410,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             activeMatrix = activeMatrix,
                             encryptionState = encryptionState,
                             modesState = modesState,
+                            proactiveState = viewModel.proactiveState.collectAsStateWithLifecycle().value,
+                            batteryDiagnostics = viewModel.batteryDiagnostics.collectAsStateWithLifecycle().value,
+                            briefingGenerating = viewModel.briefingGenerating.collectAsStateWithLifecycle().value,
+                            lastBriefingText = viewModel.lastBriefingText.collectAsStateWithLifecycle().value,
                             userMemories = viewModel.userMemories.collectAsStateWithLifecycle().value,
                             essentialShizukuNote = essentialShizukuNote,
                             customization = customization,
@@ -436,6 +441,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                             shizukuAuthorized = shizukuAuthorized,
                             shizukuBound = shizukuBound,
                             shizukuInstalled = shizukuInstalled,
+                            onMorningBriefingToggle = viewModel::setMorningBriefingEnabled,
+                            onMorningWindowChange = viewModel::setMorningWindow,
+                            onTestMorningBriefing = {
+                                viewModel.triggerManualBriefing(onSpeakReply = ::speakOut)
+                            },
+                            onWatchdogToggle = { enabled ->
+                                viewModel.setWatchdogEnabled(enabled)
+                                if (enabled) {
+                                    com.jarvis.agent.monitor.SystemWatchdogService.start(this@MainActivity)
+                                } else {
+                                    com.jarvis.agent.monitor.SystemWatchdogService.stop(this@MainActivity)
+                                }
+                            },
+                            onTempThresholdChange = viewModel::setTempThresholdCelsius,
+                            onCoolDownNow = viewModel::coolDownNow,
+                            onRepeatCallerToggle = viewModel::setRepeatCallerBreakthrough,
+                            onAddVipContact = viewModel::addVipContact,
+                            onRemoveVipContact = viewModel::removeVipContact,
                             onDeleteMemory = viewModel::deleteUserMemory,
                             onClearAllMemories = viewModel::clearAllUserMemories,
                             onVoiceBargeInToggle = viewModel::setVoiceBargeInEnabled,

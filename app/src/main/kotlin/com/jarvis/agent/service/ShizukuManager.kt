@@ -435,7 +435,81 @@ class ShizukuManager private constructor(context: Context) {
         return true to combined
     }
 
+    /**
+     * Lowers screen brightness via Shizuku (0..255) for thermal cool-down.
+     */
+    suspend fun dimScreenViaShizuku(brightness: Int = 32): Pair<Boolean, String> {
+        val safe = brightness.coerceIn(5, 255)
+        val out = executeShell("settings put system screen_brightness $safe")
+        return if (out.startsWith("ERROR")) {
+            false to out
+        } else {
+            true to "Screen brightness lowered to ${(safe * 100) / 255}%."
+        }
+    }
+
+    /**
+     * Identifies non-system third-party apps currently holding processes (excluding JarvisAgent,
+     * Shizuku, launchers, keyboards, and protected system packages) and force-stops up to [maxApps]
+     * idle heavy background apps to reduce thermal load.
+     */
+    suspend fun coolDownBackgroundApps(
+        protectedPackages: Set<String> = emptySet(),
+        maxApps: Int = 8
+    ): Pair<Boolean, String> {
+        val rawThirdParty = executeShell("pm list packages -3")
+        if (rawThirdParty.startsWith("ERROR")) {
+            return false to rawThirdParty
+        }
+        val thirdParty = rawThirdParty.lineSequence()
+            .map { it.trim().removePrefix("package:") }
+            .filter { it.isNotBlank() && it.contains('.') }
+            .toSet()
+
+        if (thirdParty.isEmpty()) {
+            return true to "No third-party background packages found to stop."
+        }
+
+        val skipSet = buildSet {
+            add(appContext.packageName)
+            add(SHIZUKU_PACKAGE_NAME)
+            addAll(protectedPackages)
+        }
+
+        // Prefer apps that actually have live processes right now.
+        val psOut = executeShell("ps -A -o NAME")
+        val runningCandidates = if (!psOut.startsWith("ERROR")) {
+            psOut.lineSequence()
+                .map { it.trim().substringBefore(':') }
+                .filter { it in thirdParty && it !in skipSet }
+                .distinct()
+                .toList()
+        } else {
+            emptyList()
+        }
+
+        val targets = runningCandidates.take(maxApps)
+        if (targets.isEmpty()) {
+            return true to "No heavy idle third-party apps are currently running."
+        }
+
+        val stopped = mutableListOf<String>()
+        for (pkg in targets) {
+            if (!SAFE_PACKAGE_REGEX.matches(pkg)) continue
+            val res = executeShell("am force-stop $pkg")
+            if (!res.startsWith("ERROR")) {
+                stopped.add(pkg.substringAfterLast('.'))
+            }
+        }
+        return if (stopped.isNotEmpty()) {
+            true to "Force-stopped ${stopped.size} background app(s): ${stopped.joinToString(", ")}."
+        } else {
+            false to "Could not force-stop any background apps via Shizuku."
+        }
+    }
+
     companion object {
+        private val SAFE_PACKAGE_REGEX = Regex("^[a-zA-Z0-9._]+$")
         const val SHIZUKU_PACKAGE_NAME = "moe.shizuku.privileged.api"
         const val SHIZUKU_START_COMMAND =
             "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh"

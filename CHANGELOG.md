@@ -3,6 +3,20 @@
 All notable changes to **JarvisAgent** are documented here.
 Versioning follows the standing project rule: bump `versionCode` by `+1` and update `versionName` cleanly in `app/build.gradle.kts` (`+0.01` for fixes/tweaks, `+0.10` for major features), keep UI version labels tied to `BuildConfig.VERSION_NAME`, log the summary here, and push to `main` so GitHub Actions publishes `JarvisAgent-v<versionName>.apk`.
 
+## v2.60 (versionCode 215) — 2026-12-26
+- **Proactive Morning & First-Unlock Briefing (`MorningBriefingManager.kt`, `ProactivePreferences.kt`, `GeminiAgentClient.kt`, `ProactiveAndWatchdogCards.kt`):**
+  - Triggers once per calendar day on `ACTION_USER_PRESENT` inside a configurable morning window (default `6:00 AM–11:00 AM`, persisted in DataStore with On/Off toggle and **Preview Morning Briefing** button in the **HUD** tab).
+  - Gathers live battery level, charging status, temperature, unread notification count & top senders (from `JarvisNotificationListener`, gracefully skipped if ungranted), and saved reminders/notes from `UserMemoryStore`.
+  - Generates a crisp, witty 2–3 sentence briefing via Gemini (falling back cleanly to an offline local template when disconnected), displays it in the floating **JarvisNowBarService** pill, and speaks it via TTS while respecting Do Not Disturb and silent mode.
+- **Live System Diagnostics & Thermal Watchdog (`SystemWatchdogService.kt`, `ShizukuManager.kt`, `GlyphController.kt`, `ProactiveAndWatchdogCards.kt`):**
+  - Lightweight, zero-polling `BroadcastReceiver` on `ACTION_BATTERY_CHANGED` (plus in-process listener in `JarvisApplication`).
+  - Monitors battery temperature against an adjustable threshold (`36°C–48°C`, default `41°C`) while charging or in Gaming Mode with a persisted 30-minute cooldown.
+  - Triggers a subtle Glyph warning pulse (`triggerThermalWarningPulse()`) and actionable **JarvisNowBarService** banner with a one-tap **Cool Down** button that lowers screen brightness and force-stops idle heavy third-party apps via Shizuku (`am force-stop`), gracefully falling back to Battery settings if Shizuku is offline.
+  - Added the **Diagnostics Watchdog** card in the **HUD** tab showing live temperature, status, threshold slider, toggle, and **Cool Down Now** action.
+- **Protocol Override — VIP DND Gatekeeper (`JarvisNotificationListener.kt`, `StarkProtocols.kt`, `GlyphController.kt`, `ProactiveAndWatchdogCards.kt`):**
+  - Configurable on-device **VIP Contacts / Keywords** list in DataStore (empty by default for public release, excluded from backups).
+  - While **Gaming Mode**, **Study Mode**, or system Do Not Disturb is active, intercepts matching VIP messages/calls **or** repeat callers (same caller calling 2× within 3 minutes), triggers a distinct high-priority Glyph flash (`triggerPriorityAlertFlash()`), breaks through with a subtle TTS cue (*"Urgent call breaking through protocol, sir."*), and displays a high-priority Now Bar banner (with high-priority notification fallback if overlay access isn't granted).
+
 ## v2.54 (versionCode 214) — 2026-12-25
 - **Graceful Offline Handling (`FastCommandRouter.kt`, `GeminiAgentClient.kt`, `JarvisSession.kt`):**
   - Caught `UnknownHostException`, `ConnectException`, and `SocketTimeoutException` (plus wrapped cause chains) in both `runAgent()` and `analyzeScreenshot()` so raw Java/OkHttp DNS errors never appear in chat.

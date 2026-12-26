@@ -45,6 +45,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val appUpdater = AppUpdater.getInstance(application)
     private val themePreferences = ThemePreferences.getInstance(application)
     private val modeAndKeyPrefs = ModeAndKeyPreferences.getInstance(application)
+    private val proactivePrefs = com.jarvis.agent.data.ProactivePreferences.getInstance(application)
+    private val morningBriefingManager = com.jarvis.agent.proactive.MorningBriefingManager.getInstance(application)
     private val shizukuManager = ShizukuManager.getInstance(application)
 
     val uiState: StateFlow<JarvisUiState> = session.uiState
@@ -53,6 +55,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val userMemories: StateFlow<Map<String, String>> = session.userMemories
     val customization: StateFlow<CustomizationState> = themePreferences.state
     val modesState: StateFlow<ModesAndKeyState> = modeAndKeyPrefs.state
+    val proactiveState: StateFlow<com.jarvis.agent.data.ProactiveState> = proactivePrefs.state
+    val batteryDiagnostics: StateFlow<com.jarvis.agent.monitor.BatteryDiagnostics> =
+        com.jarvis.agent.monitor.SystemWatchdogService.diagnostics
+    val briefingGenerating: StateFlow<Boolean> = morningBriefingManager.isGenerating
+    val lastBriefingText: StateFlow<String> = morningBriefingManager.lastBriefingText
     val openScanEvents: SharedFlow<Unit> = session.openScanEvents
     val voiceLockState: StateFlow<VoiceLockState> = voiceVerifier.state
     val apiKeyState: StateFlow<ApiKeyState> = apiKeyManager.state
@@ -68,6 +75,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
+
+    fun setMorningBriefingEnabled(enabled: Boolean) = proactivePrefs.setMorningBriefingEnabled(enabled)
+    fun setMorningWindow(startHour: Int, endHour: Int) = proactivePrefs.setMorningWindow(startHour, endHour)
+    fun triggerManualBriefing(onSpeakReply: (String) -> Unit = {}) =
+        morningBriefingManager.triggerManualBriefing(onSpeakReply)
+    fun setWatchdogEnabled(enabled: Boolean) = proactivePrefs.setWatchdogEnabled(enabled)
+    fun setTempThresholdCelsius(threshold: Float) = proactivePrefs.setTempThresholdCelsius(threshold)
+    fun coolDownNow() {
+        viewModelScope.launch {
+            com.jarvis.agent.monitor.SystemWatchdogService.performCoolDown(appContext)
+        }
+    }
+    fun refreshDiagnosticsSnapshot() =
+        com.jarvis.agent.monitor.SystemWatchdogService.refreshSnapshot(appContext)
+    fun setRepeatCallerBreakthrough(enabled: Boolean) = proactivePrefs.setRepeatCallerBreakthrough(enabled)
+    fun addVipContact(entry: String) = proactivePrefs.addVipContact(entry)
+    fun removeVipContact(entry: String) = proactivePrefs.removeVipContact(entry)
 
     fun deleteUserMemory(key: String) = session.deleteUserMemory(key)
     fun clearAllUserMemories() = session.clearAllUserMemories()

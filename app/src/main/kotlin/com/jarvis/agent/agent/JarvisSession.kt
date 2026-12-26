@@ -150,11 +150,19 @@ class JarvisSession private constructor(context: Context) {
             }
             runCatching { aliasStore.initialize() }
             runCatching { userMemoryStore.initialize() }
+            runCatching { com.jarvis.agent.data.ProactivePreferences.getInstance(appContext).initialize() }
             runCatching { matrixManager.initialize() }
             runCatching { themePreferences.initialize() }
             runCatching { com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(appContext).initialize() }
             runCatching { agentClient.prewarmConnection() }
         }
+    }
+
+    suspend fun generateMorningBriefing(
+        contextSummary: String,
+        language: AppLanguage = _uiState.value.selectedLanguage
+    ): Result<String> {
+        return agentClient.generateBriefing(contextSummary, language)
     }
 
     fun deleteUserMemory(key: String) = userMemoryStore.deleteAsync(key)

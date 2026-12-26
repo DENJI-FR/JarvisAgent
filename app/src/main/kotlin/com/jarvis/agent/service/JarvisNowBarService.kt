@@ -82,12 +82,18 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
     private var statusText: TextView? = null
     private var transcriptText: TextView? = null
     private var micButton: ImageButton? = null
+    private var bannerActionButton: TextView? = null
+    private var pillBackground: GradientDrawable? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
     private var isExpanded = false
     private var isListeningLocal = false
     private var autoCollapseAfterReply = false
     private var launchedByEssentialKey = false
+    private var bannerTitleOverride: String? = null
+    private var bannerTextOverride: String? = null
+    private var bannerActionCallback: (() -> Unit)? = null
+    private var pendingSpeakWhenReady: String? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
@@ -115,6 +121,84 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                 return START_NOT_STICKY
             }
 
+            ACTION_SHOW_BRIEFING -> {
+                if (!Settings.canDrawOverlays(this)) return START_NOT_STICKY
+                val text = intent.getStringExtra(EXTRA_BANNER_TEXT).orEmpty()
+                val shouldSpeak = intent.getBooleanExtra(EXTRA_SPEAK, false)
+                promoteForeground()
+                ensureOverlayAttached()
+                applyBanner(
+                    title = "Morning Briefing",
+                    message = text,
+                    borderColorHex = "#6600E5FF",
+                    actionLabel = null,
+                    onAction = null
+                )
+                setExpanded(true)
+                if (shouldSpeak && text.isNotBlank()) {
+                    if (ttsReady) {
+                        speakReply(text)
+                    } else {
+                        pendingSpeakWhenReady = text
+                    }
+                }
+                return START_STICKY
+            }
+
+            ACTION_SHOW_THERMAL_ALERT -> {
+                if (!Settings.canDrawOverlays(this)) return START_NOT_STICKY
+                val text = intent.getStringExtra(EXTRA_BANNER_TEXT).orEmpty()
+                promoteForeground()
+                ensureOverlayAttached()
+                applyBanner(
+                    title = "Thermal Watchdog",
+                    message = text,
+                    borderColorHex = "#AAFFB300",
+                    actionLabel = "Cool Down",
+                    onAction = {
+                        serviceScope.launch {
+                            val result = com.jarvis.agent.monitor.SystemWatchdogService.performCoolDown(this@JarvisNowBarService)
+                            applyBanner(
+                                title = "Cooling Down",
+                                message = result,
+                                borderColorHex = "#6600E5FF",
+                                actionLabel = null,
+                                onAction = null
+                            )
+                        }
+                    }
+                )
+                setExpanded(true)
+                return START_STICKY
+            }
+
+            ACTION_SHOW_VIP_ALERT -> {
+                if (!Settings.canDrawOverlays(this)) return START_NOT_STICKY
+                val text = intent.getStringExtra(EXTRA_BANNER_TEXT).orEmpty()
+                val cue = intent.getStringExtra(EXTRA_SPOKEN_CUE).orEmpty()
+                promoteForeground()
+                ensureOverlayAttached()
+                applyBanner(
+                    title = "URGENT OVERRIDE",
+                    message = text,
+                    borderColorHex = "#CCFF1744",
+                    actionLabel = "Dismiss",
+                    onAction = {
+                        clearBanner()
+                        setExpanded(false)
+                    }
+                )
+                setExpanded(true)
+                if (cue.isNotBlank()) {
+                    if (ttsReady) {
+                        speakReply(cue)
+                    } else {
+                        pendingSpeakWhenReady = cue
+                    }
+                }
+                return START_STICKY
+            }
+
             ACTION_ESSENTIAL_KEY_LISTEN -> {
                 if (!Settings.canDrawOverlays(this)) {
                     EssentialVoiceController.isListening.value = false
@@ -122,6 +206,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     stopOverlay()
                     return START_NOT_STICKY
                 }
+                clearBanner()
                 launchedByEssentialKey = !_isRunning.value
                 autoCollapseAfterReply = true
                 promoteForeground()
@@ -150,6 +235,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     stopOverlay()
                     return START_NOT_STICKY
                 }
+                clearBanner()
                 autoCollapseAfterReply = false
                 promoteForeground()
                 ensureOverlayAttached()
@@ -167,12 +253,44 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                 promoteForeground()
                 ensureOverlayAttached()
                 if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
+                    clearBanner()
                     setExpanded(true)
                     mainHandler.postDelayed({ startQuickListen() }, 180L)
                 }
                 return START_STICKY
             }
         }
+    }
+
+    private fun applyBanner(
+        title: String,
+        message: String,
+        borderColorHex: String,
+        actionLabel: String?,
+        onAction: (() -> Unit)?
+    ) {
+        bannerTitleOverride = title
+        bannerTextOverride = message
+        bannerActionCallback = onAction
+        statusText?.text = title
+        transcriptText?.text = message
+        pillBackground?.setStroke(dp(1), Color.parseColor(borderColorHex))
+        bannerActionButton?.apply {
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                text = actionLabel
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
+        }
+    }
+
+    private fun clearBanner() {
+        bannerTitleOverride = null
+        bannerTextOverride = null
+        bannerActionCallback = null
+        bannerActionButton?.visibility = View.GONE
+        pillBackground?.setStroke(dp(1), Color.parseColor("#4D00E5FF"))
     }
 
     override fun onInit(status: Int) {
@@ -259,6 +377,11 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                     handleEssentialAutoCollapseIfNeeded()
                 }
             })
+            val pending = pendingSpeakWhenReady
+            pendingSpeakWhenReady = null
+            if (!pending.isNullOrBlank()) {
+                speakReply(pending)
+            }
         }
     }
 
@@ -338,6 +461,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
             setColor(Color.parseColor("#E6080E16"))
             setStroke(dp(1), Color.parseColor("#4D00E5FF"))
         }
+        pillBackground = pillBg
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -434,6 +558,20 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
             gravity = Gravity.END
             setPadding(0, dp(8), 0, 0)
         }
+
+        val bannerBtn = makePillActionButton("Cool Down", "#33FFB300", "#FFD54F") {
+            bannerActionCallback?.invoke()
+        }.apply {
+            visibility = View.GONE
+        }
+        bannerActionButton = bannerBtn
+        actionRow.addView(
+            bannerBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+        )
 
         val openBtn = makePillActionButton("Open App", "#192634", "#EAF6FF") {
             val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -619,6 +757,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                         uiState.statusLine.ifBlank { "Thinking…" }
                     sharedSpeaking || mode == ReactorMode.SPEAKING -> "Speaking…"
                     mode == ReactorMode.LISTENING -> "Listening…"
+                    !bannerTitleOverride.isNullOrBlank() -> bannerTitleOverride!!
                     else -> "Standby"
                 }
                 statusText?.text = headline
@@ -632,6 +771,7 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
                         "“${uiState.inputText}”"
                     uiState.isRunning && uiState.liveToolCalls.isNotEmpty() ->
                         "Running: ${uiState.liveToolCalls.last().name}"
+                    !bannerTextOverride.isNullOrBlank() -> bannerTextOverride!!
                     !latestReply.isNullOrBlank() -> latestReply
                     else -> "Tap the mic to speak to Jarvis, sir."
                 }
@@ -1011,10 +1151,45 @@ class JarvisNowBarService : Service(), TextToSpeech.OnInitListener {
         private const val ACTION_LISTEN = "com.jarvis.agent.action.NOW_BAR_LISTEN"
         private const val ACTION_ESSENTIAL_KEY_LISTEN = "com.jarvis.agent.action.NOW_BAR_ESSENTIAL_KEY_LISTEN"
         private const val ACTION_ESSENTIAL_KEY_STOP = "com.jarvis.agent.action.NOW_BAR_ESSENTIAL_KEY_STOP"
+        private const val ACTION_SHOW_BRIEFING = "com.jarvis.agent.action.NOW_BAR_SHOW_BRIEFING"
+        private const val ACTION_SHOW_THERMAL_ALERT = "com.jarvis.agent.action.NOW_BAR_SHOW_THERMAL_ALERT"
+        private const val ACTION_SHOW_VIP_ALERT = "com.jarvis.agent.action.NOW_BAR_SHOW_VIP_ALERT"
         private const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
+        private const val EXTRA_BANNER_TEXT = "extra_banner_text"
+        private const val EXTRA_SPOKEN_CUE = "extra_spoken_cue"
+        private const val EXTRA_SPEAK = "extra_speak"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        fun showBriefingBanner(context: Context, text: String, speak: Boolean) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply {
+                action = ACTION_SHOW_BRIEFING
+                putExtra(EXTRA_BANNER_TEXT, text)
+                putExtra(EXTRA_SPEAK, speak)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun showThermalAlertBanner(context: Context, message: String) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply {
+                action = ACTION_SHOW_THERMAL_ALERT
+                putExtra(EXTRA_BANNER_TEXT, message)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun showVipAlertBanner(context: Context, message: String, spokenCue: String) {
+            if (!Settings.canDrawOverlays(context)) return
+            val intent = Intent(context, JarvisNowBarService::class.java).apply {
+                action = ACTION_SHOW_VIP_ALERT
+                putExtra(EXTRA_BANNER_TEXT, message)
+                putExtra(EXTRA_SPOKEN_CUE, spokenCue)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
 
         fun start(context: Context, autoListen: Boolean = false) {
             if (!Settings.canDrawOverlays(context)) return

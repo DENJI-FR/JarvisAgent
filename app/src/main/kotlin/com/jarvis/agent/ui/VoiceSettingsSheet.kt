@@ -120,6 +120,10 @@ fun VoiceHudScreen(
     activeMatrix: AiMatrix,
     encryptionState: AppEncryptionState,
     modesState: ModesAndKeyState,
+    proactiveState: com.jarvis.agent.data.ProactiveState,
+    batteryDiagnostics: com.jarvis.agent.monitor.BatteryDiagnostics,
+    briefingGenerating: Boolean,
+    lastBriefingText: String,
     userMemories: Map<String, String>,
     accessibilityConnected: Boolean,
     shizukuReady: Boolean,
@@ -143,6 +147,15 @@ fun VoiceHudScreen(
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
     glyphNote: String,
+    onMorningBriefingToggle: (Boolean) -> Unit,
+    onMorningWindowChange: (Int, Int) -> Unit,
+    onTestMorningBriefing: () -> Unit,
+    onWatchdogToggle: (Boolean) -> Unit,
+    onTempThresholdChange: (Float) -> Unit,
+    onCoolDownNow: () -> Unit,
+    onRepeatCallerToggle: (Boolean) -> Unit,
+    onAddVipContact: (String) -> Unit,
+    onRemoveVipContact: (String) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onClearAllMemories: () -> Unit,
     onVoiceBargeInToggle: (Boolean) -> Unit,
@@ -201,6 +214,32 @@ fun VoiceHudScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        MorningBriefingCard(
+            proactiveState = proactiveState,
+            isGenerating = briefingGenerating,
+            lastBriefingPreview = lastBriefingText,
+            onToggleEnabled = onMorningBriefingToggle,
+            onWindowChange = onMorningWindowChange,
+            onTestBriefing = onTestMorningBriefing
+        )
+
+        DiagnosticsWatchdogCard(
+            proactiveState = proactiveState,
+            diagnostics = batteryDiagnostics,
+            onToggleEnabled = onWatchdogToggle,
+            onThresholdChange = onTempThresholdChange,
+            onCoolDownNow = onCoolDownNow
+        )
+
+        VipGatekeeperCard(
+            proactiveState = proactiveState,
+            notifListenerEnabled = notifListenerEnabled,
+            onRepeatCallerToggle = onRepeatCallerToggle,
+            onAddVip = onAddVipContact,
+            onRemoveVip = onRemoveVipContact,
+            onOpenNotificationAccess = onOpenNotificationAccess
+        )
+
         JarvisMemoryCard(
             memories = userMemories,
             onDeleteMemory = onDeleteMemory,

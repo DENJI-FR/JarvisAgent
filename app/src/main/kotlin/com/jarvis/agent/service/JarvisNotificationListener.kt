@@ -104,6 +104,102 @@ class JarvisNotificationListener : NotificationListenerService() {
             }
             _snapshot.value = ringBuffer.toList()
         }
+
+        // Only evaluate real-time live arrivals (ignore initial listener connect dump).
+        if (System.currentTimeMillis() - item.timestampMs < LIVE_EVENT_WINDOW_MS) {
+            runCatching { evaluateVipGatekeeper(item, notification.category) }
+        }
+    }
+
+    private fun evaluateVipGatekeeper(item: CachedNotification, category: String?) {
+        if (!com.jarvis.agent.protocols.StarkProtocols.isProtocolDndActive(this)) return
+
+        val proactivePrefs = com.jarvis.agent.data.ProactivePreferences.getInstance(this)
+        val pState = proactivePrefs.state.value
+        val vips = pState.vipContacts
+        val isCall = category == Notification.CATEGORY_CALL ||
+            item.packageName.contains("dialer", ignoreCase = true) ||
+            item.packageName.contains("telecom", ignoreCase = true) ||
+            item.title.contains("incoming call", ignoreCase = true) ||
+            item.text.contains("incoming call", ignoreCase = true) ||
+            item.text.contains("missed call", ignoreCase = true)
+
+        val haystack = "${item.sender} ${item.title} ${item.text}".lowercase()
+        val matchedVip = vips.firstOrNull { keyword ->
+            val q = keyword.trim().lowercase()
+            q.isNotEmpty() && haystack.contains(q)
+        }
+
+        var repeatCallerMatch = false
+        val now = System.currentTimeMillis()
+        if (isCall && pState.repeatCallerBreakthrough) {
+            val callerKey = item.sender.ifBlank { item.title }.trim().lowercase()
+            if (callerKey.isNotEmpty()) {
+                val prevMs = recentCallTimestamps[callerKey]
+                recentCallTimestamps[callerKey] = now
+                if (prevMs != null && now - prevMs in 1_500L..REPEAT_CALL_WINDOW_MS) {
+                    repeatCallerMatch = true
+                }
+                // Prune stale entries beyond the 3-minute window.
+                recentCallTimestamps.entries.removeIf { now - it.value > REPEAT_CALL_WINDOW_MS * 2 }
+            }
+        }
+
+        if (matchedVip == null && !repeatCallerMatch) return
+
+        // Avoid repeating the urgent breakthrough alert for identical notification updates within 10s.
+        val dedupeKey = "${item.sender.lowercase()}_${if (repeatCallerMatch) "repeat" else "vip"}"
+        val lastAlert = lastBreakthroughBySender[dedupeKey]
+        if (lastAlert != null && now - lastAlert < BREAKTHROUGH_DEDUPE_MS) return
+        lastBreakthroughBySender[dedupeKey] = now
+
+        val protocolLabel = com.jarvis.agent.protocols.StarkProtocols.activeProtocolLabel(this)
+        val bannerText = when {
+            repeatCallerMatch -> "Urgent repeat call from ${item.sender} broke through $protocolLabel."
+            isCall -> "VIP call from ${item.sender} broke through $protocolLabel."
+            else -> "VIP message from ${item.sender} (\"$matchedVip\") broke through $protocolLabel."
+        }
+        val spokenCue = if (isCall || repeatCallerMatch) {
+            "Urgent call breaking through protocol, sir."
+        } else {
+            "Urgent message from ${item.sender} breaking through protocol, sir."
+        }
+
+        runCatching { com.jarvis.agent.glyph.GlyphController.getInstance(this).triggerPriorityAlertFlash() }
+        runCatching { com.jarvis.agent.agent.JarvisSession.getInstance(this).postSystemNote(bannerText, isError = false) }
+        if (Settings.canDrawOverlays(this)) {
+            JarvisNowBarService.showVipAlertBanner(
+                context = this,
+                message = bannerText,
+                spokenCue = spokenCue
+            )
+        } else {
+            postHighPriorityVipNotification(bannerText)
+        }
+    }
+
+    private fun postHighPriorityVipNotification(message: String) {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel(
+                        VIP_CHANNEL_ID,
+                        "VIP Protocol Overrides",
+                        android.app.NotificationManager.IMPORTANCE_HIGH
+                    )
+                )
+            }
+            val notif = androidx.core.app.NotificationCompat.Builder(this, VIP_CHANNEL_ID)
+                .setSmallIcon(com.jarvis.agent.R.drawable.ic_jarvis_tile)
+                .setContentTitle("Urgent Protocol Override")
+                .setContentText(message)
+                .setStyle(androidx.core.app.NotificationCompat.BigTextStyle().bigText(message))
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(VIP_NOTIFICATION_ID, notif)
+        }
     }
 
     private fun markRemoved(key: String) {
@@ -189,6 +285,14 @@ class JarvisNotificationListener : NotificationListenerService() {
     companion object {
         private const val MAX_BUFFER_SIZE = 15
         private const val MAX_TEXT_LENGTH = 360
+        private const val LIVE_EVENT_WINDOW_MS = 15_000L
+        private const val REPEAT_CALL_WINDOW_MS = 3L * 60L * 1000L
+        private const val BREAKTHROUGH_DEDUPE_MS = 10_000L
+        private const val VIP_CHANNEL_ID = "jarvis_vip_override"
+        private const val VIP_NOTIFICATION_ID = 2071
+
+        private val recentCallTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val lastBreakthroughBySender = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         private val bufferLock = Any()
         private val ringBuffer = ArrayDeque<CachedNotification>(MAX_BUFFER_SIZE)

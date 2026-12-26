@@ -358,6 +358,72 @@ class GlyphController private constructor(context: Context) {
         return true
     }
 
+    /**
+     * Brief subtle 3-beat amber-style warning pulse on the Nothing Phone (3a) Glyph strip
+     * when the Thermal Watchdog detects rising battery temperature.
+     */
+    fun triggerThermalWarningPulse(): Boolean {
+        if (!isSupportedDevice || !ensureSessionOpen() || manualHoldActive) return false
+        synchronized(lock) {
+            activeVoiceMode = VoiceGlyphMode.IDLE
+            lastVoiceActiveRefreshMs = System.currentTimeMillis()
+            cancelAnimationLocked()
+            val gm = glyphManager ?: return false
+            glyphJob = scope.launch {
+                val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
+                for (i in B_START..B_END) frame[i] = (MAX_LIGHT * 0.65f).roundToInt()
+                for (i in A_START..A_END) frame[i] = (MAX_LIGHT * 0.35f).roundToInt()
+                val off = IntArray(PHONE_3A_CHANNEL_COUNT)
+                repeat(3) {
+                    if (!isActive) return@launch
+                    runCatching { gm.setFrameColors(frame) }
+                    delay(180L)
+                    runCatching { gm.setFrameColors(off) }
+                    delay(200L)
+                }
+                clearHardwareFrame()
+                _activePattern.value = "off"
+            }
+            armSafetyTimeoutLocked()
+        }
+        return true
+    }
+
+    /**
+     * Distinct high-priority rapid triple-double flash used when a VIP contact or repeat
+     * caller breaks through Gaming Mode / Study Mode / DND.
+     */
+    fun triggerPriorityAlertFlash(): Boolean {
+        if (!isSupportedDevice || !ensureSessionOpen()) return false
+        synchronized(lock) {
+            activeVoiceMode = VoiceGlyphMode.IDLE
+            lastVoiceActiveRefreshMs = System.currentTimeMillis()
+            cancelAnimationLocked()
+            val gm = glyphManager ?: return false
+            glyphJob = scope.launch {
+                val allOn = IntArray(PHONE_3A_CHANNEL_COUNT) { MAX_LIGHT }
+                val halfOff = IntArray(PHONE_3A_CHANNEL_COUNT)
+                repeat(3) {
+                    if (!isActive) return@launch
+                    runCatching { gm.setFrameColors(allOn) }
+                    delay(110L)
+                    runCatching { gm.setFrameColors(halfOff) }
+                    delay(90L)
+                    runCatching { gm.setFrameColors(allOn) }
+                    delay(110L)
+                    runCatching { gm.setFrameColors(halfOff) }
+                    delay(320L)
+                }
+                if (!manualHoldActive) {
+                    clearHardwareFrame()
+                    _activePattern.value = "off"
+                }
+            }
+            armSafetyTimeoutLocked()
+        }
+        return true
+    }
+
     // ---- Explicit user/tool commands ----
 
     fun setLightState(state: String, brightnessPercent: Int? = null): GlyphActionResult {
