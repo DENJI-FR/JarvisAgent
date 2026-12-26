@@ -3,6 +3,15 @@
 All notable changes to **JarvisAgent** are documented here.
 Versioning follows the standing project rule: bump `versionCode` by `+1` and update `versionName` cleanly in `app/build.gradle.kts` (`+0.01` for fixes/tweaks, `+0.10` for major features), keep UI version labels tied to `BuildConfig.VERSION_NAME`, log the summary here, and push to `main` so GitHub Actions publishes `JarvisAgent-v<versionName>.apk`.
 
+## v2.70 (versionCode 216) — 2026-12-26
+- **Customizable, Lockable In-App Widget Playground — HUD Canvas (`ui/canvas/WidgetModels.kt`, `ui/canvas/CanvasWidgetStore.kt`, `ui/canvas/HudCanvasScreen.kt`):**
+  - Added a dedicated **Canvas** tab with freeform / snap-to-grid drag-and-drop repositioning, bottom-right resize handles, z-order bring-to-front, dot-matrix alignment grid while editing, and `+ Add Widget` picker.
+  - **7 Built-In Modular Widgets:** Arc Reactor / Voice Status Orb + Quick Mic Toggle, live Battery & Thermal Diagnostics Mini-Gauge (tap to Cool Down), Active Memory Count & Quick Notes Snippet, Quick Protocol Triggers (Gaming, Study, Clean Slate, Glyph Torch), Shizuku & Accessibility Status Badge, Custom Quick-Action Shortcut, and Custom Photo / Artwork Widget.
+  - **Custom Gallery Image Widgets:** Uses `ActivityResultContracts.PickVisualMedia`, copies selected photos into app-internal `filesDir/canvas_images/` (downscaled safely), and lets users customize crop/fit mode, corner radius, opacity, and border glow/tint.
+  - **Option & Control Placement Customization:** Toggle header status row & model telemetry line, add a floating Quick Mic button (Left or Right), tweak global card translucency, corner roundness, canvas accent override, and reorder bottom NavigationBar tabs.
+  - **Strict Layout Lock Toggle (`isLayoutLocked`):** Prominent **Lock / Unlock Layout** button with haptic feedback in the top bar (and Edit bar). When locked (default), all drag, resize, delete, and reorder gestures are completely disabled.
+  - **Full DataStore Persistence (`jarvis_hud_canvas`):** Persists positions, sizes, z-order, image paths, styling, tab order, and lock state across restarts (excluded from cloud backups), plus **Reset Default Layout** in both Canvas Options and the **HUD** tab.
+
 ## v2.60 (versionCode 215) — 2026-12-26
 - **Proactive Morning & First-Unlock Briefing (`MorningBriefingManager.kt`, `ProactivePreferences.kt`, `GeminiAgentClient.kt`, `ProactiveAndWatchdogCards.kt`):**
   - Triggers once per calendar day on `ACTION_USER_PRESENT` inside a configurable morning window (default `6:00 AM–11:00 AM`, persisted in DataStore with On/Off toggle and **Preview Morning Briefing** button in the **HUD** tab).

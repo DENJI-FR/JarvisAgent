@@ -6,6 +6,7 @@
         <exclude domain="file" path="datastore/jarvis_command_aliases.preferences_pb" />
         <exclude domain="file" path="datastore/jarvis_user_memory.preferences_pb" />
         <exclude domain="file" path="datastore/jarvis_proactive_prefs.preferences_pb" />
+        <exclude domain="file" path="datastore/jarvis_hud_canvas.preferences_pb" />
         <exclude domain="sharedpref" path="jarvis_tink_keyset_prefs.xml" />
         <exclude domain="sharedpref" path="jarvis_app_cipher_keyset_prefs.xml" />
     </cloud-backup>
@@ -15,6 +16,7 @@
         <exclude domain="file" path="datastore/jarvis_command_aliases.preferences_pb" />
         <exclude domain="file" path="datastore/jarvis_user_memory.preferences_pb" />
         <exclude domain="file" path="datastore/jarvis_proactive_prefs.preferences_pb" />
+        <exclude domain="file" path="datastore/jarvis_hud_canvas.preferences_pb" />
         <exclude domain="sharedpref" path="jarvis_tink_keyset_prefs.xml" />
         <exclude domain="sharedpref" path="jarvis_app_cipher_keyset_prefs.xml" />
     </device-transfer>

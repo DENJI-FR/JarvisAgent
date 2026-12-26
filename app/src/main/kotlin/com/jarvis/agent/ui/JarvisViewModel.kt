@@ -47,6 +47,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val modeAndKeyPrefs = ModeAndKeyPreferences.getInstance(application)
     private val proactivePrefs = com.jarvis.agent.data.ProactivePreferences.getInstance(application)
     private val morningBriefingManager = com.jarvis.agent.proactive.MorningBriefingManager.getInstance(application)
+    private val canvasStore = com.jarvis.agent.ui.canvas.CanvasWidgetStore.getInstance(application)
     private val shizukuManager = ShizukuManager.getInstance(application)
 
     val uiState: StateFlow<JarvisUiState> = session.uiState
@@ -56,6 +57,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val customization: StateFlow<CustomizationState> = themePreferences.state
     val modesState: StateFlow<ModesAndKeyState> = modeAndKeyPrefs.state
     val proactiveState: StateFlow<com.jarvis.agent.data.ProactiveState> = proactivePrefs.state
+    val canvasState: StateFlow<com.jarvis.agent.ui.canvas.HudCanvasState> = canvasStore.state
     val batteryDiagnostics: StateFlow<com.jarvis.agent.monitor.BatteryDiagnostics> =
         com.jarvis.agent.monitor.SystemWatchdogService.diagnostics
     val briefingGenerating: StateFlow<Boolean> = morningBriefingManager.isGenerating
@@ -75,6 +77,28 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _apiKeyFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     val apiKeyFeedback: StateFlow<Pair<String, Boolean>?> = _apiKeyFeedback.asStateFlow()
+
+    fun toggleCanvasLayoutLock() = canvasStore.toggleLayoutLock()
+    fun updateCanvasSettings(transform: (com.jarvis.agent.ui.canvas.HudLayoutSettings) -> com.jarvis.agent.ui.canvas.HudLayoutSettings) =
+        canvasStore.updateSettings(transform)
+    fun moveCanvasTabOrder(tab: com.jarvis.agent.ui.canvas.AppTabId, delta: Int) =
+        canvasStore.moveTabOrder(tab, delta)
+    fun addCanvasWidget(
+        type: com.jarvis.agent.ui.canvas.CanvasWidgetType,
+        imagePath: String? = null,
+        title: String = "",
+        shortcutCommand: String = ""
+    ) = canvasStore.addWidget(type, imagePath, title, shortcutCommand)
+    fun updateCanvasWidget(
+        id: String,
+        persistImmediately: Boolean,
+        transform: (com.jarvis.agent.ui.canvas.CanvasWidgetItem) -> com.jarvis.agent.ui.canvas.CanvasWidgetItem
+    ) = canvasStore.updateWidget(id, persistImmediately, transform)
+    fun commitCanvasState() = canvasStore.commitCurrentState()
+    fun bringCanvasWidgetToFront(id: String) = canvasStore.bringToFront(id)
+    fun removeCanvasWidget(id: String) = canvasStore.removeWidget(id)
+    suspend fun importCanvasImage(uri: android.net.Uri): String? = canvasStore.importImageFromUri(uri)
+    fun resetCanvasDefaultLayout() = canvasStore.resetDefaultLayout()
 
     fun setMorningBriefingEnabled(enabled: Boolean) = proactivePrefs.setMorningBriefingEnabled(enabled)
     fun setMorningWindow(startHour: Int, endHour: Int) = proactivePrefs.setMorningWindow(startHour, endHour)

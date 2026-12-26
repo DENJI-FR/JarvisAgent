@@ -151,6 +151,7 @@ class JarvisSession private constructor(context: Context) {
             runCatching { aliasStore.initialize() }
             runCatching { userMemoryStore.initialize() }
             runCatching { com.jarvis.agent.data.ProactivePreferences.getInstance(appContext).initialize() }
+            runCatching { com.jarvis.agent.ui.canvas.CanvasWidgetStore.getInstance(appContext).initialize() }
             runCatching { matrixManager.initialize() }
             runCatching { themePreferences.initialize() }
             runCatching { com.jarvis.agent.data.ModeAndKeyPreferences.getInstance(appContext).initialize() }

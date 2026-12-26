@@ -124,6 +124,8 @@ fun VoiceHudScreen(
     batteryDiagnostics: com.jarvis.agent.monitor.BatteryDiagnostics,
     briefingGenerating: Boolean,
     lastBriefingText: String,
+    canvasWidgetCount: Int,
+    canvasLayoutLocked: Boolean,
     userMemories: Map<String, String>,
     accessibilityConnected: Boolean,
     shizukuReady: Boolean,
@@ -147,6 +149,8 @@ fun VoiceHudScreen(
     glyphStatus: GlyphStatus,
     glyphActivePattern: String,
     glyphNote: String,
+    onToggleCanvasLock: () -> Unit,
+    onResetCanvasLayout: () -> Unit,
     onMorningBriefingToggle: (Boolean) -> Unit,
     onMorningWindowChange: (Int, Int) -> Unit,
     onTestMorningBriefing: () -> Unit,
@@ -214,6 +218,13 @@ fun VoiceHudScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        com.jarvis.agent.ui.canvas.HudCanvasSettingsCard(
+            widgetCount = canvasWidgetCount,
+            isLocked = canvasLayoutLocked,
+            onToggleLock = onToggleCanvasLock,
+            onResetDefaultLayout = onResetCanvasLayout
+        )
+
         MorningBriefingCard(
             proactiveState = proactiveState,
             isGenerating = briefingGenerating,

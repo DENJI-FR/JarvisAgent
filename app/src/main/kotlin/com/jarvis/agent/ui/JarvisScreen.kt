@@ -49,9 +49,11 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -90,7 +92,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -129,7 +133,8 @@ import java.io.File
 
 enum class AppTab(val label: String) {
     CHAT("Chat"),
-    VOICE_LOCK("Voice Lock"),
+    CANVAS("Canvas"),
+    VOICE_LOCK("Lock"),
     VOICE_HUD("HUD")
 }
 
@@ -157,6 +162,7 @@ fun JarvisRootShell(
     batteryDiagnostics: com.jarvis.agent.monitor.BatteryDiagnostics,
     briefingGenerating: Boolean,
     lastBriefingText: String,
+    canvasState: com.jarvis.agent.ui.canvas.HudCanvasState,
     userMemories: Map<String, String>,
     essentialShizukuNote: String,
     customization: CustomizationState,
@@ -184,6 +190,16 @@ fun JarvisRootShell(
     shizukuAuthorized: Boolean,
     shizukuBound: Boolean,
     shizukuInstalled: Boolean,
+    onToggleCanvasLock: () -> Unit,
+    onUpdateCanvasSettings: ((com.jarvis.agent.ui.canvas.HudLayoutSettings) -> com.jarvis.agent.ui.canvas.HudLayoutSettings) -> Unit,
+    onMoveCanvasTabOrder: (com.jarvis.agent.ui.canvas.AppTabId, Int) -> Unit,
+    onAddCanvasWidget: (com.jarvis.agent.ui.canvas.CanvasWidgetType, String?, String, String) -> Unit,
+    onUpdateCanvasWidget: (String, Boolean, (com.jarvis.agent.ui.canvas.CanvasWidgetItem) -> com.jarvis.agent.ui.canvas.CanvasWidgetItem) -> Unit,
+    onCommitCanvasState: () -> Unit,
+    onBringCanvasWidgetToFront: (String) -> Unit,
+    onRemoveCanvasWidget: (String) -> Unit,
+    onImportCanvasImage: suspend (android.net.Uri) -> String?,
+    onResetCanvasDefaultLayout: () -> Unit,
     onMorningBriefingToggle: (Boolean) -> Unit,
     onMorningWindowChange: (Int, Int) -> Unit,
     onTestMorningBriefing: () -> Unit,
@@ -280,7 +296,11 @@ fun JarvisRootShell(
             ttsEnabled = state.ttsEnabled,
             hasMessages = state.entries.isNotEmpty(),
             showChatControls = activeTab == AppTab.CHAT,
+            showStatusRow = canvasState.settings.showHeaderStatusRow,
+            showModelTelemetry = canvasState.settings.showModelTelemetryLine,
+            isLayoutLocked = canvasState.settings.isLayoutLocked,
             parallax = parallax,
+            onToggleLayoutLock = onToggleCanvasLock,
             onOpenApiKeySettings = onOpenApiKeySettings,
             onOpenSetup = onOpenSetup,
             onLanguageSelected = onLanguageSelected,
@@ -325,6 +345,36 @@ fun JarvisRootShell(
                     onMicToggle = onMicToggle
                 )
 
+                AppTab.CANVAS -> com.jarvis.agent.ui.canvas.HudCanvasScreen(
+                    canvasState = canvasState,
+                    reactorMode = reactorMode,
+                    isListening = state.isListening,
+                    batteryDiagnostics = batteryDiagnostics,
+                    userMemories = userMemories,
+                    accessibilityConnected = serviceConnected,
+                    shizukuReady = shizukuRunning && shizukuAuthorized && shizukuBound,
+                    onToggleLock = onToggleCanvasLock,
+                    onUpdateSettings = onUpdateCanvasSettings,
+                    onMoveTabOrder = onMoveCanvasTabOrder,
+                    onAddWidget = onAddCanvasWidget,
+                    onUpdateWidget = onUpdateCanvasWidget,
+                    onCommitCanvas = onCommitCanvasState,
+                    onBringToFront = onBringCanvasWidgetToFront,
+                    onRemoveWidget = onRemoveCanvasWidget,
+                    onImportImage = onImportCanvasImage,
+                    onResetDefaultLayout = onResetCanvasDefaultLayout,
+                    onMicToggle = onMicToggle,
+                    onCoolDownNow = onCoolDownNow,
+                    onTriggerProtocol = onTriggerProtocol,
+                    onQuickPrompt = { cmd ->
+                        onQuickPrompt(cmd)
+                        activeTab = AppTab.CHAT
+                    },
+                    onGlyphTorchClick = { onGlyphPatternClick("torch", 85) },
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onRequestShizukuPermission = onRequestShizukuPermission
+                )
+
                 AppTab.VOICE_LOCK -> VoiceLockScreen(
                     state = voiceLockState,
                     onToggleEnabled = onVoiceLockToggle,
@@ -342,6 +392,8 @@ fun JarvisRootShell(
                     batteryDiagnostics = batteryDiagnostics,
                     briefingGenerating = briefingGenerating,
                     lastBriefingText = lastBriefingText,
+                    canvasWidgetCount = canvasState.widgets.size,
+                    canvasLayoutLocked = canvasState.settings.isLayoutLocked,
                     userMemories = userMemories,
                     accessibilityConnected = serviceConnected,
                     shizukuReady = shizukuRunning && shizukuAuthorized && shizukuBound,
@@ -365,6 +417,8 @@ fun JarvisRootShell(
                     glyphStatus = glyphStatus,
                     glyphActivePattern = glyphActivePattern,
                     glyphNote = glyphNote,
+                    onToggleCanvasLock = onToggleCanvasLock,
+                    onResetCanvasLayout = onResetCanvasDefaultLayout,
                     onMorningBriefingToggle = onMorningBriefingToggle,
                     onMorningWindowChange = onMorningWindowChange,
                     onTestMorningBriefing = onTestMorningBriefing,
@@ -424,66 +478,70 @@ fun JarvisRootShell(
                     onGlyphPatternClick = onGlyphPatternClick
                 )
             }
+
+            if (canvasState.settings.showQuickMicFab && activeTab != AppTab.CHAT) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (state.isListening) JarvisColors.ErrorRed else JarvisColors.Accent,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(
+                            if (canvasState.settings.quickMicFabOnLeft) Alignment.BottomStart
+                            else Alignment.BottomEnd
+                        )
+                        .padding(
+                            start = if (canvasState.settings.quickMicFabOnLeft) 16.dp else 0.dp,
+                            end = if (canvasState.settings.quickMicFabOnLeft) 0.dp else 16.dp,
+                            bottom = if (activeTab == AppTab.CANVAS && !canvasState.settings.isLayoutLocked) 74.dp else 16.dp
+                        )
+                        .size(52.dp)
+                        .clickable { onMicToggle() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Quick Mic",
+                            tint = JarvisColors.Background,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
         }
 
         NavigationBar(
             containerColor = JarvisColors.Surface,
             tonalElevation = 0.dp
         ) {
-            NavigationBarItem(
-                selected = activeTab == AppTab.CHAT,
-                onClick = { activeTab = AppTab.CHAT },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.ChatBubbleOutline,
-                        contentDescription = "Chat"
+            canvasState.settings.normalizedTabOrder().forEach { tabId ->
+                val targetTab = when (tabId) {
+                    com.jarvis.agent.ui.canvas.AppTabId.CHAT -> AppTab.CHAT
+                    com.jarvis.agent.ui.canvas.AppTabId.CANVAS -> AppTab.CANVAS
+                    com.jarvis.agent.ui.canvas.AppTabId.VOICE_LOCK -> AppTab.VOICE_LOCK
+                    com.jarvis.agent.ui.canvas.AppTabId.VOICE_HUD -> AppTab.VOICE_HUD
+                }
+                val isSelected = activeTab == targetTab
+                val isLockActiveGreen = targetTab == AppTab.VOICE_LOCK && voiceLockState.enabled
+                val icon = when (targetTab) {
+                    AppTab.CHAT -> Icons.Rounded.ChatBubbleOutline
+                    AppTab.CANVAS -> Icons.Rounded.GridView
+                    AppTab.VOICE_LOCK -> if (voiceLockState.enabled) Icons.Rounded.Lock else Icons.Rounded.Fingerprint
+                    AppTab.VOICE_HUD -> Icons.Rounded.RecordVoiceOver
+                }
+                NavigationBarItem(
+                    selected = isSelected,
+                    onClick = { activeTab = targetTab },
+                    icon = { Icon(imageVector = icon, contentDescription = targetTab.label) },
+                    label = { Text(targetTab.label, maxLines = 1, softWrap = false) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = if (isLockActiveGreen) JarvisColors.ActiveGreen else JarvisColors.Accent,
+                        selectedTextColor = if (isLockActiveGreen) JarvisColors.ActiveGreen else JarvisColors.Accent,
+                        indicatorColor = if (isLockActiveGreen) JarvisColors.ActiveGreenBg else JarvisColors.AccentMuted,
+                        unselectedIconColor = JarvisColors.TextSecondary,
+                        unselectedTextColor = JarvisColors.TextSecondary
                     )
-                },
-                label = { Text(AppTab.CHAT.label, maxLines = 1, softWrap = false) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = JarvisColors.Accent,
-                    selectedTextColor = JarvisColors.Accent,
-                    indicatorColor = JarvisColors.AccentMuted,
-                    unselectedIconColor = JarvisColors.TextSecondary,
-                    unselectedTextColor = JarvisColors.TextSecondary
                 )
-            )
-            NavigationBarItem(
-                selected = activeTab == AppTab.VOICE_LOCK,
-                onClick = { activeTab = AppTab.VOICE_LOCK },
-                icon = {
-                    Icon(
-                        imageVector = if (voiceLockState.enabled) Icons.Rounded.Lock else Icons.Rounded.Fingerprint,
-                        contentDescription = "Voice Lock"
-                    )
-                },
-                label = { Text(AppTab.VOICE_LOCK.label, maxLines = 1, softWrap = false) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = if (voiceLockState.enabled) JarvisColors.ActiveGreen else JarvisColors.Accent,
-                    selectedTextColor = if (voiceLockState.enabled) JarvisColors.ActiveGreen else JarvisColors.Accent,
-                    indicatorColor = if (voiceLockState.enabled) JarvisColors.ActiveGreenBg else JarvisColors.AccentMuted,
-                    unselectedIconColor = JarvisColors.TextSecondary,
-                    unselectedTextColor = JarvisColors.TextSecondary
-                )
-            )
-            NavigationBarItem(
-                selected = activeTab == AppTab.VOICE_HUD,
-                onClick = { activeTab = AppTab.VOICE_HUD },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.RecordVoiceOver,
-                        contentDescription = "Voice & HUD"
-                    )
-                },
-                label = { Text(AppTab.VOICE_HUD.label, maxLines = 1, softWrap = false) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = JarvisColors.Accent,
-                    selectedTextColor = JarvisColors.Accent,
-                    indicatorColor = JarvisColors.AccentMuted,
-                    unselectedIconColor = JarvisColors.TextSecondary,
-                    unselectedTextColor = JarvisColors.TextSecondary
-                )
-            )
+            }
         }
     }
 }
@@ -671,13 +729,18 @@ private fun DashboardHeader(
     ttsEnabled: Boolean,
     hasMessages: Boolean,
     showChatControls: Boolean,
+    showStatusRow: Boolean,
+    showModelTelemetry: Boolean,
+    isLayoutLocked: Boolean,
     parallax: ParallaxState,
+    onToggleLayoutLock: () -> Unit,
     onOpenApiKeySettings: () -> Unit,
     onOpenSetup: () -> Unit,
     onLanguageSelected: (AppLanguage) -> Unit,
     onTtsToggle: () -> Unit,
     onClearChat: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -726,6 +789,21 @@ private fun DashboardHeader(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
+            }
+
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleLayoutLock()
+                },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = if (isLayoutLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    contentDescription = if (isLayoutLocked) "Unlock HUD layout (Edit Mode)" else "Lock HUD layout",
+                    tint = if (isLayoutLocked) JarvisColors.TextSecondary else JarvisColors.Accent,
+                    modifier = Modifier.size(20.dp)
+                )
             }
 
             IconButton(
@@ -779,27 +857,33 @@ private fun DashboardHeader(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 18.dp, end = 10.dp, top = 4.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = modelName,
-                style = MaterialTheme.typography.labelSmall,
-                color = JarvisColors.TextSecondary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            LanguageSelectorPill(
-                selected = selectedLanguage,
-                onSelected = onLanguageSelected
-            )
+        if (showStatusRow) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 10.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (showModelTelemetry) {
+                    Text(
+                        text = modelName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                LanguageSelectorPill(
+                    selected = selectedLanguage,
+                    onSelected = onLanguageSelected
+                )
+            }
         }
     }
 }
