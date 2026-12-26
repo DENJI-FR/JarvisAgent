@@ -70,7 +70,11 @@ class GlyphController private constructor(context: Context) {
     private var serviceConnected = false
     private var sessionOpen = false
     private var initialized = false
-    private var animationJob: Job? = null
+    private var glyphJob: Job? = null
+    private var safetyTimeoutJob: Job? = null
+
+    @Volatile
+    private var lastVoiceActiveRefreshMs: Long = 0L
 
     @Volatile
     private var manualHoldActive = false
@@ -105,8 +109,7 @@ class GlyphController private constructor(context: Context) {
         override fun onServiceDisconnected(componentName: ComponentName?) {
             serviceConnected = false
             sessionOpen = false
-            cancelAnimation()
-            _activePattern.value = "off"
+            stopAll(forceClearManual = true)
             _status.value = if (isSupportedDevice) GlyphStatus.DISCONNECTED else GlyphStatus.UNSUPPORTED
         }
     }
@@ -152,7 +155,7 @@ class GlyphController private constructor(context: Context) {
 
     fun closeSession() {
         if (!isSupportedDevice) return
-        cancelAnimation()
+        stopAll(forceClearManual = true)
         val gm = glyphManager ?: return
         try {
             if (sessionOpen) {
@@ -170,6 +173,7 @@ class GlyphController private constructor(context: Context) {
 
     fun release() {
         if (!isSupportedDevice) return
+        stopAll(forceClearManual = true)
         closeSession()
         val gm = glyphManager
         glyphManager = null
@@ -183,7 +187,7 @@ class GlyphController private constructor(context: Context) {
         _status.value = GlyphStatus.DISCONNECTED
     }
 
-    // ---- Reactive lifecycle hooks (ignored when toggle is OFF or manual hold is active) ----
+    // ---- Reactive lifecycle hooks (strictly gated by active voice state) ----
 
     @Volatile
     var preferredPulseStyle: String = "arc_pulse"
@@ -194,68 +198,158 @@ class GlyphController private constructor(context: Context) {
     @Volatile
     var preferredVibe: String = "arc_ripple"
 
-    fun onListeningStarted() {
-        if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
-        when {
-            preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 15_000L, isManual = false)
-            preferredVibe == "arc_ripple" -> startArcRipple(durationMs = 20_000L, isManual = false)
-            preferredVibe == "comet_sweep" -> startCometSweep(maxLoops = 26, isManual = false)
-            preferredVibe == "equalizer_bounce" -> startEqualizerBounce(label = "listening")
-            preferredPulseStyle == "wave" -> startCometSweep(maxLoops = 24, isManual = false)
-            preferredPulseStyle == "double_blink" -> startDoubleBlink(brightnessPct = 95, isManual = false)
-            else -> startArcPulse(durationMs = 20_000L, isManual = false, label = "listening")
+    private enum class VoiceGlyphMode { IDLE, LISTENING, SPEAKING }
+
+    @Volatile
+    private var activeVoiceMode: VoiceGlyphMode = VoiceGlyphMode.IDLE
+
+    /**
+     * Single-source-of-truth voice-state gate for Nothing Phone (3a) Glyph LEDs.
+     * - [isSpeaking] == true -> cancels any prior loop, runs Speaking equalizer/bounce pattern.
+     * - [isListening] == true -> cancels any prior loop, runs Listening pattern.
+     * - Both false (silence) -> immediately calls [stopAll] to kill any active loop and turn LEDs off.
+     * Armed with a 15-second safety timeout so orphaned states can never leave LEDs glowing.
+     */
+    fun syncWithVoiceState(isListening: Boolean, isSpeaking: Boolean) {
+        if (!isSupportedDevice) return
+        if (manualHoldActive) return
+
+        synchronized(lock) {
+            if (isSpeaking) {
+                if (!reactiveGlyphEnabled || !ensureSessionOpen()) {
+                    stopAllLocked(forceClearManual = false)
+                    return
+                }
+                lastVoiceActiveRefreshMs = System.currentTimeMillis()
+                if (activeVoiceMode == VoiceGlyphMode.SPEAKING && glyphJob?.isActive == true) {
+                    return
+                }
+                activeVoiceMode = VoiceGlyphMode.SPEAKING
+                cancelAnimationLocked()
+                when {
+                    preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = VOICE_SAFETY_TIMEOUT_MS, isManual = false)
+                    preferredVibe == "comet_sweep" -> startCometSweep(maxLoops = 24, isManual = false)
+                    preferredVibe == "arc_ripple" -> startSpeakingPulse()
+                    else -> startEqualizerBounce(label = "speaking", isManual = false)
+                }
+                armSafetyTimeoutLocked()
+            } else if (isListening) {
+                if (!reactiveGlyphEnabled || !ensureSessionOpen()) {
+                    stopAllLocked(forceClearManual = false)
+                    return
+                }
+                lastVoiceActiveRefreshMs = System.currentTimeMillis()
+                if (activeVoiceMode == VoiceGlyphMode.LISTENING && glyphJob?.isActive == true) {
+                    return
+                }
+                activeVoiceMode = VoiceGlyphMode.LISTENING
+                cancelAnimationLocked()
+                when {
+                    preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = VOICE_SAFETY_TIMEOUT_MS, isManual = false)
+                    preferredVibe == "arc_ripple" -> startArcRipple(durationMs = VOICE_SAFETY_TIMEOUT_MS, isManual = false)
+                    preferredVibe == "comet_sweep" -> startCometSweep(maxLoops = 20, isManual = false)
+                    preferredVibe == "equalizer_bounce" -> startEqualizerBounce(label = "listening", isManual = false)
+                    preferredPulseStyle == "wave" -> startCometSweep(maxLoops = 20, isManual = false)
+                    preferredPulseStyle == "double_blink" -> startDoubleBlink(brightnessPct = 95, isManual = false)
+                    else -> startArcPulse(durationMs = VOICE_SAFETY_TIMEOUT_MS, isManual = false, label = "listening")
+                }
+                armSafetyTimeoutLocked()
+            } else {
+                // Immediately cancel any active loop and clear every Glyph LED to 0 — no stray fade loop.
+                stopAllLocked(forceClearManual = false)
+            }
         }
+    }
+
+    /**
+     * Immediately stops any active animation coroutine and safety timer, zeroes all 36 Glyph
+     * zones, calls [GlyphManager.turnOff], and sets [activePattern] to "off".
+     */
+    fun stopAll(forceClearManual: Boolean = false) {
+        synchronized(lock) {
+            stopAllLocked(forceClearManual)
+        }
+    }
+
+    private fun stopAllLocked(forceClearManual: Boolean) {
+        activeVoiceMode = VoiceGlyphMode.IDLE
+        if (forceClearManual) {
+            manualHoldActive = false
+        }
+        cancelAnimationLocked()
+        cancelSafetyTimeoutLocked()
+        if (!forceClearManual && manualHoldActive) return
+        clearHardwareFrame()
+        _activePattern.value = "off"
+    }
+
+    private fun clearHardwareFrame() {
+        val gm = glyphManager ?: return
+        if (!sessionOpen) return
+        runCatching { gm.setFrameColors(IntArray(PHONE_3A_CHANNEL_COUNT)) }
+        runCatching { gm.turnOff() }
+    }
+
+    private fun armSafetyTimeoutLocked() {
+        cancelSafetyTimeoutLocked()
+        safetyTimeoutJob = scope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val elapsed = System.currentTimeMillis() - lastVoiceActiveRefreshMs
+                if (elapsed >= VOICE_SAFETY_TIMEOUT_MS) {
+                    stopAll(forceClearManual = false)
+                    break
+                }
+            }
+        }
+    }
+
+    private fun cancelSafetyTimeoutLocked() {
+        safetyTimeoutJob?.cancel()
+        safetyTimeoutJob = null
+    }
+
+    fun onScreenOff(isVoiceActive: Boolean) {
+        if (!isVoiceActive) {
+            stopAll(forceClearManual = false)
+        }
+    }
+
+    fun onListeningStarted() {
+        syncWithVoiceState(isListening = true, isSpeaking = false)
     }
 
     fun onThinkingStarted() {
         if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
-        when {
-            preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 12_000L, isManual = false)
-            preferredVibe == "arc_ripple" -> startCometSweep(maxLoops = 36, isManual = false)
-            else -> startCometSweep(maxLoops = 40, isManual = false)
+        synchronized(lock) {
+            activeVoiceMode = VoiceGlyphMode.IDLE
+            lastVoiceActiveRefreshMs = System.currentTimeMillis()
+            cancelAnimationLocked()
+            when {
+                preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 12_000L, isManual = false)
+                else -> startCometSweep(maxLoops = 24, isManual = false)
+            }
+            armSafetyTimeoutLocked()
         }
     }
 
     fun onSpeakingStarted() {
-        if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
-        when {
-            preferredPulseStyle == "ultron_flash" -> startUltronFlash(durationMs = 15_000L, isManual = false)
-            preferredVibe == "equalizer_bounce" -> startEqualizerBounce(label = "speaking")
-            preferredVibe == "arc_ripple" -> startSpeakingPulse()
-            preferredVibe == "comet_sweep" -> startCometSweep(maxLoops = 32, isManual = false)
-            else -> startSpeakingPulse()
-        }
+        syncWithVoiceState(isListening = false, isSpeaking = true)
     }
 
     fun onActionCompleted(success: Boolean) {
         if (!isSupportedDevice || !reactiveGlyphEnabled || !ensureSessionOpen() || manualHoldActive) return
-        startDoubleBlink(brightnessPct = if (success) 85 else 100, isManual = false)
+        synchronized(lock) {
+            activeVoiceMode = VoiceGlyphMode.IDLE
+            lastVoiceActiveRefreshMs = System.currentTimeMillis()
+            cancelAnimationLocked()
+            startDoubleBlink(brightnessPct = if (success) 85 else 100, isManual = false)
+            armSafetyTimeoutLocked()
+        }
     }
 
     fun onIdle() {
-        if (!isSupportedDevice || manualHoldActive) return
-        val gm = glyphManager ?: return
-        if (!sessionOpen) {
-            cancelAnimation()
-            _activePattern.value = "off"
-            return
-        }
-        cancelAnimation()
-        animationJob = scope.launch {
-            // Brief smooth fade-out so Glyph powers down cleanly without abrupt cut.
-            for (level in listOf(0.45f, 0.22f, 0.08f, 0f)) {
-                if (!isActive) break
-                val pwm = (MAX_LIGHT * level).roundToInt()
-                if (pwm <= 0) {
-                    runCatching { gm.turnOff() }
-                } else {
-                    val frame = IntArray(PHONE_3A_CHANNEL_COUNT) { pwm }
-                    runCatching { gm.setFrameColors(frame) }
-                }
-                delay(45L)
-            }
-            _activePattern.value = "off"
-        }
+        syncWithVoiceState(isListening = false, isSpeaking = false)
     }
 
     fun triggerBootSweep(): Boolean {
@@ -443,7 +537,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = isManual
         _activePattern.value = label
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val deadline = System.currentTimeMillis() + durationMs
             var phase = 0f
             while (isActive && System.currentTimeMillis() < deadline) {
@@ -471,7 +565,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = isManual
         _activePattern.value = label
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val totalPositions = (C_END - C_START + 1)
             for (loop in 0 until maxLoops) {
                 if (!isActive) break
@@ -501,7 +595,7 @@ class GlyphController private constructor(context: Context) {
         val gm = glyphManager ?: return
         cancelAnimation()
         _activePattern.value = "speaking"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             var step = 0
             while (isActive) {
                 val frame = IntArray(PHONE_3A_CHANNEL_COUNT)
@@ -529,7 +623,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = true
         _activePattern.value = "breathe"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             runCatching {
                 val frame = gm.glyphFrameBuilder
                     .buildChannelA()
@@ -552,7 +646,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = isManual
         _activePattern.value = "arc_ripple"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val deadline = System.currentTimeMillis() + durationMs
             val center = (C_END - C_START) / 2
             var radius = 0
@@ -585,7 +679,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = isManual
         _activePattern.value = label
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             var step = 0
             val deadline = if (isManual) System.currentTimeMillis() + 8_000L else Long.MAX_VALUE
             while (isActive && System.currentTimeMillis() < deadline) {
@@ -615,7 +709,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = isManual
         _activePattern.value = "comet_sweep"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val totalPositions = (C_END - C_START + 1)
             for (loop in 0 until maxLoops) {
                 if (!isActive) break
@@ -644,7 +738,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = true
         _activePattern.value = "house_party"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val totalSteps = 56
             for (step in 0 until totalSteps) {
                 if (!isActive) break
@@ -674,7 +768,7 @@ class GlyphController private constructor(context: Context) {
         cancelAnimation()
         manualHoldActive = isManual
         _activePattern.value = "ultron_flash"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val deadline = System.currentTimeMillis() + durationMs
             val sequence = listOf(80L, 55L, 45L, 110L, 50L, 180L)
             var idx = 0
@@ -700,7 +794,7 @@ class GlyphController private constructor(context: Context) {
         val gm = glyphManager ?: return
         cancelAnimation()
         _activePattern.value = "boot_sweep"
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val steps = 16
             for (s in 0..steps) {
                 if (!isActive) break
@@ -737,7 +831,7 @@ class GlyphController private constructor(context: Context) {
             dashMs, dashMs, dashMs,
             dotMs, dotMs, dotMs
         )
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val allOn = IntArray(PHONE_3A_CHANNEL_COUNT) { MAX_LIGHT }
             val allOff = IntArray(PHONE_3A_CHANNEL_COUNT)
             for (cycle in 0 until 4) {
@@ -763,7 +857,7 @@ class GlyphController private constructor(context: Context) {
         manualHoldActive = isManual
         _activePattern.value = "double_blink"
         val pwm = ((MAX_LIGHT * brightnessPct.coerceIn(1, 100)) / 100f).roundToInt()
-        animationJob = scope.launch {
+        glyphJob = scope.launch {
             val onFrame = IntArray(PHONE_3A_CHANNEL_COUNT) { pwm }
             val offFrame = IntArray(PHONE_3A_CHANNEL_COUNT)
             repeat(2) {
@@ -778,8 +872,15 @@ class GlyphController private constructor(context: Context) {
     }
 
     private fun cancelAnimation() {
-        animationJob?.cancel()
-        animationJob = null
+        synchronized(lock) {
+            cancelAnimationLocked()
+            cancelSafetyTimeoutLocked()
+        }
+    }
+
+    private fun cancelAnimationLocked() {
+        glyphJob?.cancel()
+        glyphJob = null
     }
 
     private fun checkReadyOrError(pattern: String): GlyphActionResult {
@@ -835,6 +936,7 @@ class GlyphController private constructor(context: Context) {
         private const val B_END = 35
         private const val MAX_LIGHT = 4000
         private const val ANIM_FRAME_MS = 55L
+        private const val VOICE_SAFETY_TIMEOUT_MS = 15_000L
 
         @Volatile
         private var instance: GlyphController? = null

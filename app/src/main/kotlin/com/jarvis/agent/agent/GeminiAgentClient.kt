@@ -1,5 +1,8 @@
 package com.jarvis.agent.agent
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.jarvis.agent.BuildConfig
 import com.jarvis.agent.ai.AiMatrix
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +29,9 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -208,9 +214,16 @@ class GeminiAgentClient(
                     authError = true
                 )
             } catch (e: Exception) {
+                if (isNetworkOfflineException(e)) {
+                    return AgentRunResult(
+                        reply = offlineReply(language, userPrompt),
+                        toolCalls = executedTools,
+                        error = null
+                    )
+                }
                 val message = e.message ?: "Network error contacting Gemini API."
                 return AgentRunResult(
-                    reply = "Request failed: $message",
+                    reply = "I hit a snag reaching the uplink just now, sir. Give it another moment and try again.",
                     toolCalls = executedTools,
                     error = message
                 )
@@ -407,7 +420,11 @@ class GeminiAgentClient(
                 }
             }
         } catch (e: Exception) {
-            Result.failure(e)
+            if (isNetworkOfflineException(e)) {
+                Result.failure(IOException(offlineReply(language, question)))
+            } else {
+                Result.failure(e)
+            }
         }
     }
 
@@ -1240,6 +1257,65 @@ class GeminiAgentClient(
                 .writeTimeout(10, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .build()
+        }
+
+        fun isOnline(context: Context): Boolean {
+            return runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return false
+                val network = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(network) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            }.getOrDefault(false)
+        }
+
+        fun isNetworkOfflineException(error: Throwable): Boolean {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 5) {
+                if (current is UnknownHostException ||
+                    current is ConnectException ||
+                    current is SocketTimeoutException
+                ) {
+                    return true
+                }
+                val msg = current.message.orEmpty()
+                if (msg.contains("Unable to resolve host", ignoreCase = true) ||
+                    msg.contains("Failed to connect", ignoreCase = true) ||
+                    msg.contains("No address associated with hostname", ignoreCase = true) ||
+                    msg.contains("Network is unreachable", ignoreCase = true)
+                ) {
+                    return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
+
+        fun offlineReply(language: AppLanguage, prompt: String = ""): String {
+            val useHindi = language == AppLanguage.HINDI_IN || AppLanguage.containsDevanagari(prompt)
+            val useHinglish = !useHindi && language == AppLanguage.AUTO_HINGLISH &&
+                Regex("\\b(karo|chalu|band|hai|hain|kya|kitni|kitna|batao|kholo|mere|aap)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(prompt)
+            return when {
+                useHindi -> listOf(
+                    "सैटेलाइट अपलिंक अभी ऑफ़लाइन है, सर। लोकल प्रोटोकॉल, बैटरी चेक, ग्लिफ़ कंट्रोल और सिस्टम टॉगल अभी भी चालू हैं।",
+                    "इंटरनेट कनेक्शन नहीं मिल रहा, सर। ऑफ़लाइन कमांड्स और डिवाइस कंट्रोल्स पूरी तरह काम कर रहे हैं।"
+                ).random()
+                useHinglish -> listOf(
+                    "Satellite uplink abhi offline hai, sir. Local protocols, battery checks, Glyph controls, aur system toggles bina internet ke chal rahe hain.",
+                    "Network disconnected hai, sir—cloud AI abhi unavailable hai, par local commands aur system controls bilkul ready hain."
+                ).random()
+                else -> listOf(
+                    "I'm disconnected from the satellite uplink right now, sir. Local protocols, battery checks, Glyph controls, and system toggles are still online.",
+                    "No signal to the cloud servers at the moment, sir. Airplane mode or weak uplink—either way, local controls, protocols, and diagnostics remain at your command."
+                ).random()
+            }
         }
     }
 }

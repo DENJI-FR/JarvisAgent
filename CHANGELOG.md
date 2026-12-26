@@ -3,6 +3,16 @@
 All notable changes to **JarvisAgent** are documented here.
 Versioning follows the standing project rule: bump `versionCode` by `+1` and update `versionName` cleanly in `app/build.gradle.kts` (`+0.01` for fixes/tweaks, `+0.10` for major features), keep UI version labels tied to `BuildConfig.VERSION_NAME`, log the summary here, and push to `main` so GitHub Actions publishes `JarvisAgent-v<versionName>.apk`.
 
+## v2.54 (versionCode 214) — 2026-12-25
+- **Graceful Offline Handling (`FastCommandRouter.kt`, `GeminiAgentClient.kt`, `JarvisSession.kt`):**
+  - Caught `UnknownHostException`, `ConnectException`, and `SocketTimeoutException` (plus wrapped cause chains) in both `runAgent()` and `analyzeScreenshot()` so raw Java/OkHttp DNS errors never appear in chat.
+  - Returns polished in-character offline replies across English, Hinglish, and Hindi noting that local protocols, battery checks, Glyph controls, and system toggles remain online.
+  - Added an `isOnline(context)` connectivity pre-check in `JarvisSession` before invoking Gemini.
+  - Added instant offline standalone greetings (`"hey"`, `"hi"`, `"hello"`, `"jarvis"`, `"wake up"`, `"namaste"`, `"suno"`, `"good morning/afternoon/evening"`) in `FastCommandRouter` with witty randomized Stark-style replies (matched before wake-prefix stripping).
+- **Strict Voice-Synced Glyph Auto-Off (`GlyphController.kt`, `EssentialVoiceController.kt`, `MainActivity.kt`, `JarvisNowBarService.kt`, `JarvisAccessibilityService.kt`, `WakeWordService.kt`):**
+  - Added single-source-of-truth `syncWithVoiceState(isListening, isSpeaking)`, single `glyphJob` cancellation, immediate `stopAll()` clearing all 36 Glyph channels to `0` + `turnOff()` (removed the lingering idle fade loop), and a **15-second safety timeout** if voice state stops refreshing.
+  - Wired strict stop hooks into `onEndOfSpeech()`, `onResults()`, `onError()`, Essential Key 2nd-press OFF, `UtteranceProgressListener.onDone()` / `onError()` / **`onStop()`** (including barge-in interrupts), `ACTION_SCREEN_OFF` when idle, and `onDestroy()`.
+
 ## v2.53 (versionCode 213) — 2026-12-25
 - **Persistent Personalization Memory (`UserMemoryStore.kt`, `GeminiAgentClient.kt`, `ToolExecutor.kt`):**
   - Local on-device Jetpack DataStore (`jarvis_user_memory`, excluded from backups and completely empty by default so builds stay public-ready).

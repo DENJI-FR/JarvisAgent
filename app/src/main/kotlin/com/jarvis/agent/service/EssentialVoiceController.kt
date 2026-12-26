@@ -38,6 +38,7 @@ object EssentialVoiceController {
     private var lastToggleTimestampMs: Long = 0L
 
     private val stopSpeakingCallbacks = CopyOnWriteArraySet<() -> Unit>()
+    private val voiceStateListeners = CopyOnWriteArraySet<(isListening: Boolean, isSpeaking: Boolean) -> Unit>()
     private val bargeInRunning = AtomicBoolean(false)
     private var bargeInThread: Thread? = null
 
@@ -57,6 +58,22 @@ object EssentialVoiceController {
 
     fun unregisterTtsStopper(callback: () -> Unit) {
         stopSpeakingCallbacks.remove(callback)
+    }
+
+    fun registerVoiceStateListener(listener: (isListening: Boolean, isSpeaking: Boolean) -> Unit) {
+        voiceStateListeners.add(listener)
+    }
+
+    fun unregisterVoiceStateListener(listener: (isListening: Boolean, isSpeaking: Boolean) -> Unit) {
+        voiceStateListeners.remove(listener)
+    }
+
+    fun notifyVoiceState(listening: Boolean = isListening.value, speaking: Boolean = isSpeaking.value) {
+        isListening.value = listening
+        isSpeaking.value = speaking
+        for (listener in voiceStateListeners) {
+            runCatching { listener(listening, speaking) }
+        }
     }
 
     /**
@@ -86,7 +103,7 @@ object EssentialVoiceController {
                 runCatching { sr.cancel() }
                 runCatching { sr.destroy() }
             }
-            isListening.value = false
+            notifyVoiceState(listening = false, speaking = isSpeaking.value)
             JarvisAccessibilityService.setEssentialListening(false)
             onComplete?.invoke()
         }
@@ -103,8 +120,8 @@ object EssentialVoiceController {
      */
     fun stopAllSpeaking() {
         stopBargeInMonitor()
-        isSpeaking.value = false
-        val runStop = {
+        notifyVoiceState(listening = isListening.value, speaking = false)
+        val runStop: () -> Unit = {
             for (cb in stopSpeakingCallbacks) {
                 runCatching { cb() }
             }

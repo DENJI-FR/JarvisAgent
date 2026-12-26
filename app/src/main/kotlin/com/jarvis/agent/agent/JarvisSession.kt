@@ -134,6 +134,9 @@ class JarvisSession private constructor(context: Context) {
                 glyphController.preferredVibe = custom.glyphVibe.id
             }
         }
+        com.jarvis.agent.service.EssentialVoiceController.registerVoiceStateListener { listening, speaking ->
+            glyphController.syncWithVoiceState(isListening = listening, isSpeaking = speaking)
+        }
     }
 
     fun prewarm() {
@@ -374,9 +377,33 @@ class JarvisSession private constructor(context: Context) {
                     onSpeakReply(fastResult.reply)
                 } else {
                     ArcReactorState.setMode(ReactorMode.IDLE)
-                    if (!fastResult.silent) glyphController.onIdle()
+                    if (!fastResult.silent) glyphController.syncWithVoiceState(isListening = false, isSpeaking = false)
                 }
                 onFinished(fastResult.reply)
+                return@launch
+            }
+
+            if (!GeminiAgentClient.isOnline(appContext)) {
+                val offlineMsg = GeminiAgentClient.offlineReply(currentLanguage, prompt)
+                _uiState.update { current ->
+                    current.copy(
+                        entries = current.entries + ChatEntry.Assistant(
+                            text = offlineMsg,
+                            isError = false
+                        ),
+                        isRunning = false,
+                        statusLine = "",
+                        liveToolCalls = emptyList()
+                    )
+                }
+                persistEntriesAsync()
+                if (forceSpeak || _uiState.value.ttsEnabled) {
+                    onSpeakReply(offlineMsg)
+                } else {
+                    ArcReactorState.setMode(ReactorMode.IDLE)
+                    glyphController.syncWithVoiceState(isListening = false, isSpeaking = false)
+                }
+                onFinished(offlineMsg)
                 return@launch
             }
 
@@ -396,7 +423,7 @@ class JarvisSession private constructor(context: Context) {
                 }
                 persistEntriesAsync()
                 ArcReactorState.setMode(ReactorMode.IDLE)
-                glyphController.onIdle()
+                glyphController.syncWithVoiceState(isListening = false, isSpeaking = false)
                 onFinished(lockedMsg)
                 return@launch
             }
@@ -434,7 +461,7 @@ class JarvisSession private constructor(context: Context) {
                 onSpeakReply(result.reply)
             } else {
                 ArcReactorState.setMode(ReactorMode.IDLE)
-                if (!result.silent) glyphController.onIdle()
+                if (!result.silent) glyphController.syncWithVoiceState(isListening = false, isSpeaking = false)
             }
             onFinished(result.reply)
         }

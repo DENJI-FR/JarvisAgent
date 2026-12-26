@@ -61,6 +61,17 @@ class FastCommandRouter(
         onToolCompleted: (ToolCallRecord) -> Unit,
         aliasDepth: Int
     ): FastRouteResult? {
+        val rawCleaned = normalizePhoneticAliases(rawInput)
+            .trim()
+            .trimEnd('.', '!', ',', ';', '?', '।')
+            .trim()
+        if (rawCleaned.isEmpty() || rawCleaned.length > MAX_LOCAL_LENGTH) return null
+
+        // Check standalone greetings BEFORE stripping wake phrase so "hey jarvis" / "jarvis" / "hi" respond instantly offline.
+        if (aliasDepth == 0) {
+            matchLocalGreeting(rawCleaned)?.let { return it }
+        }
+
         val candidate = normalizePhoneticAliases(stripLeadingWakePhrase(rawInput))
             .trim()
             .trimEnd('.', '!', ',', ';', '?', '।')
@@ -206,6 +217,41 @@ class FastCommandRouter(
         }
 
         return null
+    }
+
+    private fun matchLocalGreeting(rawCleaned: String): FastRouteResult? {
+        val lower = rawCleaned.lowercase()
+        if (!LOCAL_GREETING_REGEX.matches(lower)) return null
+        val style = detectReplyStyle(rawCleaned)
+        val reply = when (style) {
+            ReplyStyle.HINDI -> listOf(
+                "जी सर, बताइए क्या सेवा करूँ? सभी लोकल सिस्टम्स ऑनलाइन हैं।",
+                "मैं सुन रहा हूँ, सर—हुक्म दीजिए।"
+            ).random()
+            ReplyStyle.HINGLISH -> listOf(
+                "Online hoon, sir. Boliye aaj kya scene hai?",
+                "Yes sir, listening. Local controls aur protocols ready hain.",
+                "At your service, sir. Kya command hai?"
+            ).random()
+            ReplyStyle.ENGLISH -> listOf(
+                "At your service, sir. What are we breaking today?",
+                "Always online, sir—well, locally at least. What's the play?",
+                "Right here, sir. Give me the word.",
+                "Good to hear your voice, sir. Systems are humming and awaiting orders."
+            ).random()
+        }
+        val record = ToolCallRecord(
+            name = "local_greeting",
+            argsJson = "{}",
+            resultSummary = "Instant local response",
+            rawResultJson = "{\"success\": true, \"offline\": true}",
+            success = true
+        )
+        return FastRouteResult(
+            reply = reply,
+            toolCall = record,
+            success = true
+        )
     }
 
     private fun detectReplyStyle(text: String): ReplyStyle {
@@ -854,6 +900,11 @@ class FastCommandRouter(
 
         private val WAKE_PREFIX_REGEX = Regex(
             pattern = "^(?:(?:hey|ok|okay|hi|yo|सुनो|हे)[,\\s]+)?(?:jarvis|jarvish|jarves|jarvies|जार्विस)\\b[\\s,.:!?।-]*",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        private val LOCAL_GREETING_REGEX = Regex(
+            pattern = "^(?:hey|hi|hello|yo|ok|okay|namaste|suno|sunno|wake\\s+up|good\\s+(?:morning|afternoon|evening)|हे|हेलो|हाय|नमस्ते|सुनो)(?:\\s+(?:jarvis|jarvish|jarves|jarvies|जार्विस|there|buddy|sir))?$|^(?:jarvis|jarvish|jarves|jarvies|जार्विस)(?:\\s+(?:wake\\s+up|are\\s+you\\s+there|you\\s+there))?$",
             option = RegexOption.IGNORE_CASE
         )
 
