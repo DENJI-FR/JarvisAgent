@@ -3,6 +3,18 @@
 All notable changes to **JarvisAgent** are documented here.
 Versioning follows the standing project rule: bump `versionCode` by `+1` and update `versionName` cleanly in `app/build.gradle.kts` (`+0.01` for fixes/tweaks, `+0.10` for major features), keep UI version labels tied to `BuildConfig.VERSION_NAME`, log the summary here, and push to `main` so GitHub Actions publishes `JarvisAgent-v<versionName>.apk`.
 
+## v3.00 (versionCode 217) — 2026-12-26
+- **Multi-Theme Engine (`ui/theme/JarvisThemes.kt`, `ui/theme/ThemeEngineCard.kt`, `ui/theme/Theme.kt`, `ui/theme/Type.kt`, `data/ThemePreferences.kt`):**
+  - Live switchable theme engine persisted in Jetpack DataStore, accessible from both **HUD Settings** and **HUD Canvas Edit Mode** (**Theme** button):
+    - **Default Stark HUD** — Obsidian grid with glowing cyan Arc Reactor core and matrix accents.
+    - **One UI 9 Vibrant** — Soft elevated squircle depth, bold expressive sans typography, selectable vibrant gradient palettes (`Electric Blue`, `Coral`, `Violet`, `Emerald`), ambient radial gradient glow orbs, gradient action buttons, and one-hand-friendly bottom-weighted welcome layout.
+    - **Nothing OS 5.0 Frosted Glass** — Semi-transparent frosted glassmorphism panes with vertical specular frost sheen, Android 12+ `RenderEffect` blur applied strictly to ambient background layers behind cards (clean translucent fallback on API 26–30), crisp `1dp` hairline borders, monochrome + signature Nothing Red (`#D71921`) accent, dot-matrix monospace typography accents, and capsule pill controls.
+  - **Per-User Frosted Glass & Surface Controls:** Live sliders for **Glass Blur Intensity** (`0–28dp`), **Card Translucency / Opacity** (`22%–100%`), **Corner Roundness** (`4dp` sharp to `36dp` squircle), **Vibrant Gradient Glow** toggle, quick accent color swatches, and **Reset Theme Surface Defaults**.
+- **HUD Canvas Theme & Frosted Photo Integration (`ui/canvas/HudCanvasScreen.kt`, `ui/canvas/WidgetModels.kt`):**
+  - All 7 modular widgets (`Arc Reactor & Mic`, `Battery & Thermal`, `Memory Snippet`, `Protocol Triggers`, `System Status`, `Quick Shortcut`, `Custom Photo / Art`) automatically adapt to the active theme preset, translucency, roundness, hairline borders, and gradient glow.
+  - Added a live **Theme** pill directly inside the unlocked **Edit Mode** floating bar and a per-widget **Frosted Glass Tint / Border** switch for custom gallery photo widgets.
+- **Full Suite Included & Active:** Carries forward the lockable HUD Canvas playground (**v2.70**), **Proactive Morning & First-Unlock Briefing**, **Live System Diagnostics & Thermal Watchdog**, and **VIP DND Gatekeeper** (**v2.60**) with zero hardcoded personal data.
+
 ## v2.70 (versionCode 216) — 2026-12-26
 - **Customizable, Lockable In-App Widget Playground — HUD Canvas (`ui/canvas/WidgetModels.kt`, `ui/canvas/CanvasWidgetStore.kt`, `ui/canvas/HudCanvasScreen.kt`):**
   - Added a dedicated **Canvas** tab with freeform / snap-to-grid drag-and-drop repositioning, bottom-right resize handles, z-order bring-to-front, dot-matrix alignment grid while editing, and `+ Add Widget` picker.

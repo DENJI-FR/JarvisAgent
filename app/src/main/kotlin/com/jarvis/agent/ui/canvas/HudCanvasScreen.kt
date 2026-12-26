@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
@@ -78,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -94,10 +96,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.jarvis.agent.data.CustomizationState
+import com.jarvis.agent.data.JarvisThemePreset
+import com.jarvis.agent.data.OneUiGradientPreset
 import com.jarvis.agent.monitor.BatteryDiagnostics
 import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.ui.theme.JarvisColors
+import com.jarvis.agent.ui.theme.JarvisThemedCardBox
+import com.jarvis.agent.ui.theme.LocalJarvisThemeSpec
+import com.jarvis.agent.ui.theme.ThemeQuickSheetDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,6 +131,7 @@ private fun parseOptionalColor(hex: String, fallback: Color): Color {
 @Composable
 fun HudCanvasScreen(
     canvasState: HudCanvasState,
+    customization: CustomizationState,
     reactorMode: ReactorMode,
     isListening: Boolean,
     batteryDiagnostics: BatteryDiagnostics,
@@ -139,6 +148,14 @@ fun HudCanvasScreen(
     onRemoveWidget: (String) -> Unit,
     onImportImage: suspend (android.net.Uri) -> String?,
     onResetDefaultLayout: () -> Unit,
+    onSelectThemePreset: (JarvisThemePreset) -> Unit,
+    onSelectGradientPreset: (OneUiGradientPreset) -> Unit,
+    onGlassBlurChange: (Float) -> Unit,
+    onCardOpacityChange: (Float) -> Unit,
+    onCornerRadiusChange: (Float) -> Unit,
+    onGradientGlowToggle: (Boolean) -> Unit,
+    onCustomAccentChange: (Long?) -> Unit,
+    onResetThemeDefaults: () -> Unit,
     onMicToggle: () -> Unit,
     onCoolDownNow: () -> Unit,
     onTriggerProtocol: (StarkProtocol) -> Unit,
@@ -151,12 +168,14 @@ fun HudCanvasScreen(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val themeSpec = LocalJarvisThemeSpec.current
     val isLocked = canvasState.settings.isLayoutLocked
     val settings = canvasState.settings
-    val canvasAccent = parseOptionalColor(settings.canvasAccentOverrideHex, JarvisColors.Accent)
+    val canvasAccent = parseOptionalColor(settings.canvasAccentOverrideHex, themeSpec.accent)
 
     var showAddSheet by remember { mutableStateOf(false) }
     var showLayoutOptions by remember { mutableStateOf(false) }
+    var showThemePicker by remember { mutableStateOf(false) }
     var editingWidgetId by remember { mutableStateOf<String?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -186,6 +205,21 @@ fun HudCanvasScreen(
                 onUpdateWidget(editingWidget.id, true) { updated }
                 editingWidgetId = null
             }
+        )
+    }
+
+    if (showThemePicker) {
+        ThemeQuickSheetDialog(
+            customization = customization,
+            onDismiss = { showThemePicker = false },
+            onSelectPreset = onSelectThemePreset,
+            onSelectGradient = onSelectGradientPreset,
+            onBlurChange = onGlassBlurChange,
+            onOpacityChange = onCardOpacityChange,
+            onCornerRadiusChange = onCornerRadiusChange,
+            onGradientGlowToggle = onGradientGlowToggle,
+            onCustomAccentChange = onCustomAccentChange,
+            onResetDefaults = onResetThemeDefaults
         )
     }
 
@@ -302,20 +336,24 @@ fun HudCanvasScreen(
                                 .zIndex(widget.zIndex.toFloat())
                                 .then(dragModifier)
                         ) {
-                            val shape = RoundedCornerShape(widget.cornerRadiusDp.dp)
-                            val borderColor = when {
-                                !isLocked -> tintColor.copy(alpha = 0.85f)
-                                widget.borderGlowEnabled -> tintColor.copy(alpha = 0.36f)
-                                else -> JarvisColors.Border.copy(alpha = 0.45f)
+                            val effectiveRadius = if (widget.type == CanvasWidgetType.CUSTOM_IMAGE) {
+                                widget.cornerRadiusDp.dp
+                            } else {
+                                ((widget.cornerRadiusDp + themeSpec.cornerRadiusDp) * 0.5f).dp
                             }
-                            Surface(
-                                shape = shape,
-                                color = if (widget.type == CanvasWidgetType.CUSTOM_IMAGE) {
-                                    Color.Transparent
-                                } else {
-                                    JarvisColors.Surface.copy(alpha = widget.opacity)
-                                },
-                                border = BorderStroke(if (!isLocked) 1.5.dp else 1.dp, borderColor),
+                            val effectiveOpacity = if (widget.type == CanvasWidgetType.CUSTOM_IMAGE) {
+                                widget.opacity
+                            } else {
+                                (widget.opacity * themeSpec.cardOpacity).coerceIn(0.20f, 1.0f)
+                            }
+                            JarvisThemedCardBox(
+                                spec = themeSpec,
+                                cornerRadiusDp = effectiveRadius,
+                                opacityOverride = if (widget.type == CanvasWidgetType.CUSTOM_IMAGE) 0f else effectiveOpacity,
+                                tintColor = tintColor,
+                                highlighted = !isLocked,
+                                glowEnabled = widget.borderGlowEnabled && themeSpec.vibrantGradientGlow,
+                                fillOverride = if (widget.type == CanvasWidgetType.CUSTOM_IMAGE) Color.Transparent else null,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .alpha(if (widget.type == CanvasWidgetType.CUSTOM_IMAGE) widget.opacity else 1f)
@@ -338,6 +376,21 @@ fun HudCanvasScreen(
                                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                                     onRequestShizukuPermission = onRequestShizukuPermission
                                 )
+                                if (widget.type == CanvasWidgetType.CUSTOM_IMAGE && widget.frostedBorder) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.White.copy(alpha = if (themeSpec.isNothingGlass) 0.14f else 0.06f),
+                                                        Color.Transparent,
+                                                        tintColor.copy(alpha = if (themeSpec.vibrantGradientGlow) 0.16f else 0.06f)
+                                                    )
+                                                )
+                                            )
+                                    )
+                                }
                             }
 
                             // Edit-mode overlay controls (hidden & completely detached when locked).
@@ -445,16 +498,16 @@ fun HudCanvasScreen(
         if (!isLocked) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = JarvisColors.SurfaceElevated.copy(alpha = 0.95f),
-                border = BorderStroke(1.dp, canvasAccent.copy(alpha = 0.55f)),
+                color = themeSpec.surfaceElevated.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, if (themeSpec.isNothingGlass) Color.White.copy(alpha = 0.25f) else canvasAccent.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 14.dp)
+                    .padding(bottom = 14.dp, start = 10.dp, end = 10.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Button(
                         onClick = { showAddSheet = true },
@@ -463,28 +516,41 @@ fun HudCanvasScreen(
                             containerColor = canvasAccent,
                             contentColor = JarvisColors.Background
                         ),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.height(36.dp)
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Widget", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("Add", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showThemePicker = true },
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, themeSpec.hairlineBorder),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = canvasAccent, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("Theme", style = MaterialTheme.typography.labelSmall, color = themeSpec.textPrimary, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { showLayoutOptions = true },
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, JarvisColors.Border),
+                        border = BorderStroke(1.dp, themeSpec.hairlineBorder),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier.height(36.dp)
                     ) {
-                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = JarvisColors.TextPrimary, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Layout", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextPrimary)
+                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = themeSpec.textPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("Layout", style = MaterialTheme.typography.labelSmall, color = themeSpec.textPrimary, maxLines = 1)
                     }
                     IconButton(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onToggleLock()
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
@@ -921,6 +987,7 @@ private fun WidgetStyleDialog(
     var radius by remember(widget.id) { mutableStateOf(widget.cornerRadiusDp) }
     var opacity by remember(widget.id) { mutableStateOf(widget.opacity) }
     var glow by remember(widget.id) { mutableStateOf(widget.borderGlowEnabled) }
+    var frostedBorder by remember(widget.id) { mutableStateOf(widget.frostedBorder) }
     var tintHex by remember(widget.id) { mutableStateOf(widget.accentTintHex) }
     var cropMode by remember(widget.id) { mutableStateOf(widget.imageCropMode) }
 
@@ -981,6 +1048,10 @@ private fun WidgetStyleDialog(
                                 )
                             }
                         }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Frosted Glass Tint / Border", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        Switch(checked = frostedBorder, onCheckedChange = { frostedBorder = it })
                     }
                 }
                 Column {
@@ -1054,6 +1125,7 @@ private fun WidgetStyleDialog(
                         cornerRadiusDp = radius,
                         opacity = opacity,
                         borderGlowEnabled = glow,
+                        frostedBorder = frostedBorder,
                         accentTintHex = tintHex,
                         imageCropMode = cropMode
                     )
@@ -1233,10 +1305,10 @@ fun HudCanvasSettingsCard(
     onToggleLock: () -> Unit,
     onResetDefaultLayout: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = JarvisColors.Surface,
-        border = BorderStroke(1.dp, if (!isLocked) JarvisColors.Accent.copy(alpha = 0.55f) else JarvisColors.Border),
+    val spec = LocalJarvisThemeSpec.current
+    JarvisThemedCardBox(
+        spec = spec,
+        highlighted = !isLocked,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1244,28 +1316,29 @@ fun HudCanvasSettingsCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.GridView, contentDescription = null, tint = JarvisColors.Accent, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.GridView, contentDescription = null, tint = spec.accent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "HUD Canvas Playground",
+                        text = if (spec.isNothingGlass) "HUD CANVAS PLAYGROUND" else "HUD Canvas Playground",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = JarvisColors.TextPrimary
+                        color = spec.textPrimary
                     )
                     Text(
                         text = "$widgetCount widget(s) · Layout ${if (isLocked) "Locked" else "Unlocked (Edit Mode)"}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isLocked) JarvisColors.TextSecondary else JarvisColors.Accent
+                        color = if (isLocked) spec.textSecondary else spec.accent
                     )
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = onToggleLock,
+                    shape = spec.pillShape(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isLocked) JarvisColors.AccentMuted else JarvisColors.Accent,
-                        contentColor = if (isLocked) JarvisColors.Accent else JarvisColors.Background
+                        containerColor = if (isLocked) spec.accentMuted else spec.accent,
+                        contentColor = if (isLocked) spec.accent else spec.background
                     ),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -1283,12 +1356,13 @@ fun HudCanvasSettingsCard(
                 }
                 OutlinedButton(
                     onClick = onResetDefaultLayout,
-                    border = BorderStroke(1.dp, JarvisColors.Border),
+                    shape = spec.pillShape(),
+                    border = BorderStroke(1.dp, spec.hairlineBorder),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = JarvisColors.TextSecondary, modifier = Modifier.size(15.dp))
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = spec.textSecondary, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Reset Layout", color = JarvisColors.TextPrimary, style = MaterialTheme.typography.labelMedium)
+                    Text("Reset Layout", color = spec.textPrimary, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

@@ -91,6 +91,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -117,8 +119,10 @@ import com.jarvis.agent.data.AppFontFamily
 import com.jarvis.agent.data.CustomizationState
 import com.jarvis.agent.data.EssentialKeyTriggerMode
 import com.jarvis.agent.data.GlyphVibe
+import com.jarvis.agent.data.JarvisThemePreset
 import com.jarvis.agent.data.MicSensitivity
 import com.jarvis.agent.data.ModesAndKeyState
+import com.jarvis.agent.data.OneUiGradientPreset
 import com.jarvis.agent.glyph.GlyphStatus
 import com.jarvis.agent.protocols.StarkProtocol
 import com.jarvis.agent.security.AppEncryptionState
@@ -127,6 +131,10 @@ import com.jarvis.agent.service.ReactorMode
 import com.jarvis.agent.service.ReactorTheme
 import com.jarvis.agent.service.ShizukuManager
 import com.jarvis.agent.ui.theme.JarvisColors
+import com.jarvis.agent.ui.theme.JarvisThemedCardBox
+import com.jarvis.agent.ui.theme.LocalJarvisThemeSpec
+import com.jarvis.agent.ui.theme.jarvisGlassBackdropBlur
+import com.jarvis.agent.ui.theme.resolveSurfaceBorder
 import com.jarvis.agent.updater.ReleaseInfo
 import com.jarvis.agent.updater.UpdateStatus
 import java.io.File
@@ -227,6 +235,12 @@ fun JarvisRootShell(
     onFreeEssentialKeyClick: () -> Unit,
     onRestoreEssentialSpaceClick: () -> Unit,
     onSelectMatrix: (AiMatrix) -> Unit,
+    onSelectThemePreset: (JarvisThemePreset) -> Unit,
+    onSelectGradientPreset: (OneUiGradientPreset) -> Unit,
+    onGlassBlurChange: (Float) -> Unit,
+    onCardOpacityChange: (Float) -> Unit,
+    onCornerRadiusChange: (Float) -> Unit,
+    onGradientGlowToggle: (Boolean) -> Unit,
     onCustomAccentChange: (Long?) -> Unit,
     onDynamicColorToggle: (Boolean) -> Unit,
     onFontSelected: (AppFontFamily) -> Unit,
@@ -278,11 +292,12 @@ fun JarvisRootShell(
 ) {
     var activeTab by remember { mutableStateOf(AppTab.CHAT) }
     val parallax by rememberHudParallaxState()
+    val themeSpec = LocalJarvisThemeSpec.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(JarvisColors.Background)
+            .background(themeSpec.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -309,18 +324,71 @@ fun JarvisRootShell(
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (activeTab == AppTab.CHAT) {
+            // Apply RenderEffect blur strictly to ambient background layers behind frosted glass UI.
+            val backdropBlurDp = when {
+                themeSpec.isNothingGlass -> themeSpec.glassBlurIntensityDp
+                themeSpec.isOneUiVibrant && themeSpec.vibrantGradientGlow -> themeSpec.glassBlurIntensityDp * 0.7f
+                else -> 0f
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .jarvisGlassBackdropBlur(backdropBlurDp)
+            ) {
+                if (themeSpec.isOneUiVibrant && themeSpec.vibrantGradientGlow) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(themeSpec.accent.copy(alpha = 0.24f), Color.Transparent),
+                                center = Offset(size.width * 0.18f, size.height * 0.22f),
+                                radius = size.width * 0.85f
+                            ),
+                            radius = size.width * 0.85f,
+                            center = Offset(size.width * 0.18f, size.height * 0.22f)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(themeSpec.accentSecondary.copy(alpha = 0.20f), Color.Transparent),
+                                center = Offset(size.width * 0.85f, size.height * 0.78f),
+                                radius = size.width * 0.9f
+                            ),
+                            radius = size.width * 0.9f,
+                            center = Offset(size.width * 0.85f, size.height * 0.78f)
+                        )
+                    }
+                } else if (themeSpec.isNothingGlass) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(themeSpec.accent.copy(alpha = 0.16f), Color.Transparent),
+                                center = Offset(size.width * 0.78f, size.height * 0.16f),
+                                radius = size.width * 0.65f
+                            ),
+                            radius = size.width * 0.65f,
+                            center = Offset(size.width * 0.78f, size.height * 0.16f)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.White.copy(alpha = 0.08f), Color.Transparent),
+                                center = Offset(size.width * 0.2f, size.height * 0.78f),
+                                radius = size.width * 0.72f
+                            ),
+                            radius = size.width * 0.72f,
+                            center = Offset(size.width * 0.2f, size.height * 0.78f)
+                        )
+                    }
+                }
                 HudDotMatrixBackground(modifier = Modifier.fillMaxSize())
-                ArcReactorChatBackground(
-                    theme = reactorTheme,
-                    mode = reactorMode,
-                    opacity = reactorChatOpacity,
-                    matrix = activeMatrix,
-                    parallax = parallax,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                HudDotMatrixBackground(modifier = Modifier.fillMaxSize())
+                if (activeTab == AppTab.CHAT) {
+                    ArcReactorChatBackground(
+                        theme = reactorTheme,
+                        mode = reactorMode,
+                        opacity = reactorChatOpacity,
+                        matrix = activeMatrix,
+                        parallax = parallax,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
             when (activeTab) {
                 AppTab.CHAT -> ChatTabContent(
@@ -347,6 +415,7 @@ fun JarvisRootShell(
 
                 AppTab.CANVAS -> com.jarvis.agent.ui.canvas.HudCanvasScreen(
                     canvasState = canvasState,
+                    customization = customization,
                     reactorMode = reactorMode,
                     isListening = state.isListening,
                     batteryDiagnostics = batteryDiagnostics,
@@ -363,6 +432,14 @@ fun JarvisRootShell(
                     onRemoveWidget = onRemoveCanvasWidget,
                     onImportImage = onImportCanvasImage,
                     onResetDefaultLayout = onResetCanvasDefaultLayout,
+                    onSelectThemePreset = onSelectThemePreset,
+                    onSelectGradientPreset = onSelectGradientPreset,
+                    onGlassBlurChange = onGlassBlurChange,
+                    onCardOpacityChange = onCardOpacityChange,
+                    onCornerRadiusChange = onCornerRadiusChange,
+                    onGradientGlowToggle = onGradientGlowToggle,
+                    onCustomAccentChange = onCustomAccentChange,
+                    onResetThemeDefaults = onResetToMatrixDefault,
                     onMicToggle = onMicToggle,
                     onCoolDownNow = onCoolDownNow,
                     onTriggerProtocol = onTriggerProtocol,
@@ -447,6 +524,12 @@ fun JarvisRootShell(
                     onFreeEssentialKeyClick = onFreeEssentialKeyClick,
                     onRestoreEssentialSpaceClick = onRestoreEssentialSpaceClick,
                     onSelectMatrix = onSelectMatrix,
+                    onSelectThemePreset = onSelectThemePreset,
+                    onSelectGradientPreset = onSelectGradientPreset,
+                    onGlassBlurChange = onGlassBlurChange,
+                    onCardOpacityChange = onCardOpacityChange,
+                    onCornerRadiusChange = onCornerRadiusChange,
+                    onGradientGlowToggle = onGradientGlowToggle,
                     onCustomAccentChange = onCustomAccentChange,
                     onDynamicColorToggle = onDynamicColorToggle,
                     onFontSelected = onFontSelected,
@@ -482,8 +565,9 @@ fun JarvisRootShell(
             if (canvasState.settings.showQuickMicFab && activeTab != AppTab.CHAT) {
                 Surface(
                     shape = CircleShape,
-                    color = if (state.isListening) JarvisColors.ErrorRed else JarvisColors.Accent,
-                    shadowElevation = 8.dp,
+                    color = if (state.isListening) JarvisColors.ErrorRed else themeSpec.accent,
+                    shadowElevation = if (themeSpec.isOneUiVibrant) 10.dp else 6.dp,
+                    border = if (themeSpec.isNothingGlass) BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)) else null,
                     modifier = Modifier
                         .align(
                             if (canvasState.settings.quickMicFabOnLeft) Alignment.BottomStart
@@ -501,7 +585,7 @@ fun JarvisRootShell(
                         Icon(
                             imageVector = Icons.Rounded.Mic,
                             contentDescription = "Quick Mic",
-                            tint = JarvisColors.Background,
+                            tint = themeSpec.background,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -509,38 +593,49 @@ fun JarvisRootShell(
             }
         }
 
-        NavigationBar(
-            containerColor = JarvisColors.Surface,
-            tonalElevation = 0.dp
+        Surface(
+            color = themeSpec.surface.copy(alpha = if (themeSpec.isNothingGlass) themeSpec.cardOpacity.coerceAtLeast(0.56f) else 0.96f),
+            border = BorderStroke(if (themeSpec.isNothingGlass) 1.dp else 0.5.dp, themeSpec.hairlineBorder)
         ) {
-            canvasState.settings.normalizedTabOrder().forEach { tabId ->
-                val targetTab = when (tabId) {
-                    com.jarvis.agent.ui.canvas.AppTabId.CHAT -> AppTab.CHAT
-                    com.jarvis.agent.ui.canvas.AppTabId.CANVAS -> AppTab.CANVAS
-                    com.jarvis.agent.ui.canvas.AppTabId.VOICE_LOCK -> AppTab.VOICE_LOCK
-                    com.jarvis.agent.ui.canvas.AppTabId.VOICE_HUD -> AppTab.VOICE_HUD
-                }
-                val isSelected = activeTab == targetTab
-                val isLockActiveGreen = targetTab == AppTab.VOICE_LOCK && voiceLockState.enabled
-                val icon = when (targetTab) {
-                    AppTab.CHAT -> Icons.Rounded.ChatBubbleOutline
-                    AppTab.CANVAS -> Icons.Rounded.GridView
-                    AppTab.VOICE_LOCK -> if (voiceLockState.enabled) Icons.Rounded.Lock else Icons.Rounded.Fingerprint
-                    AppTab.VOICE_HUD -> Icons.Rounded.RecordVoiceOver
-                }
-                NavigationBarItem(
-                    selected = isSelected,
-                    onClick = { activeTab = targetTab },
-                    icon = { Icon(imageVector = icon, contentDescription = targetTab.label) },
-                    label = { Text(targetTab.label, maxLines = 1, softWrap = false) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = if (isLockActiveGreen) JarvisColors.ActiveGreen else JarvisColors.Accent,
-                        selectedTextColor = if (isLockActiveGreen) JarvisColors.ActiveGreen else JarvisColors.Accent,
-                        indicatorColor = if (isLockActiveGreen) JarvisColors.ActiveGreenBg else JarvisColors.AccentMuted,
-                        unselectedIconColor = JarvisColors.TextSecondary,
-                        unselectedTextColor = JarvisColors.TextSecondary
+            NavigationBar(
+                containerColor = Color.Transparent,
+                tonalElevation = 0.dp
+            ) {
+                canvasState.settings.normalizedTabOrder().forEach { tabId ->
+                    val targetTab = when (tabId) {
+                        com.jarvis.agent.ui.canvas.AppTabId.CHAT -> AppTab.CHAT
+                        com.jarvis.agent.ui.canvas.AppTabId.CANVAS -> AppTab.CANVAS
+                        com.jarvis.agent.ui.canvas.AppTabId.VOICE_LOCK -> AppTab.VOICE_LOCK
+                        com.jarvis.agent.ui.canvas.AppTabId.VOICE_HUD -> AppTab.VOICE_HUD
+                    }
+                    val isSelected = activeTab == targetTab
+                    val isLockActiveGreen = targetTab == AppTab.VOICE_LOCK && voiceLockState.enabled
+                    val icon = when (targetTab) {
+                        AppTab.CHAT -> Icons.Rounded.ChatBubbleOutline
+                        AppTab.CANVAS -> Icons.Rounded.GridView
+                        AppTab.VOICE_LOCK -> if (voiceLockState.enabled) Icons.Rounded.Lock else Icons.Rounded.Fingerprint
+                        AppTab.VOICE_HUD -> Icons.Rounded.RecordVoiceOver
+                    }
+                    NavigationBarItem(
+                        selected = isSelected,
+                        onClick = { activeTab = targetTab },
+                        icon = { Icon(imageVector = icon, contentDescription = targetTab.label) },
+                        label = {
+                            Text(
+                                text = if (themeSpec.isNothingGlass) targetTab.label.uppercase() else targetTab.label,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = if (isLockActiveGreen) JarvisColors.ActiveGreen else themeSpec.accent,
+                            selectedTextColor = if (isLockActiveGreen) JarvisColors.ActiveGreen else themeSpec.accent,
+                            indicatorColor = if (isLockActiveGreen) JarvisColors.ActiveGreenBg else themeSpec.accentMuted,
+                            unselectedIconColor = themeSpec.textSecondary,
+                            unselectedTextColor = themeSpec.textSecondary
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -548,10 +643,15 @@ fun JarvisRootShell(
 
 @Composable
 private fun HudDotMatrixBackground(modifier: Modifier = Modifier) {
+    val themeSpec = LocalJarvisThemeSpec.current
     Canvas(modifier = modifier) {
-        val spacing = 22.dp.toPx()
-        val dotRadius = 1.dp.toPx()
-        val dotColor = JarvisColors.Accent.copy(alpha = 0.065f)
+        val spacing = if (themeSpec.isNothingGlass) 18.dp.toPx() else 22.dp.toPx()
+        val dotRadius = if (themeSpec.isNothingGlass) 1.2.dp.toPx() else 1.dp.toPx()
+        val dotColor = when {
+            themeSpec.isNothingGlass -> Color.White.copy(alpha = 0.085f)
+            themeSpec.isOneUiVibrant -> themeSpec.accentSecondary.copy(alpha = 0.05f)
+            else -> themeSpec.accent.copy(alpha = 0.065f)
+        }
         var y = spacing * 0.5f
         while (y < size.height) {
             var x = spacing * 0.5f
@@ -1198,35 +1298,48 @@ private fun EmptyWelcomePane(
     onPromptPicked: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val themeSpec = LocalJarvisThemeSpec.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .padding(
+                start = 24.dp,
+                end = 24.dp,
+                top = if (themeSpec.oneHandBottomWeighted) 64.dp else 0.dp
+            ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = JarvisColors.AccentMuted,
-            border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.4f))
+            color = themeSpec.accentMuted.copy(alpha = 0.85f),
+            border = resolveSurfaceBorder(themeSpec, tint = themeSpec.accent)
         ) {
             Text(
-                text = "SYS // ALL SYSTEMS ONLINE",
+                text = when {
+                    themeSpec.isNothingGlass -> "● SYS // NOTHING 5.0 GLASS"
+                    themeSpec.isOneUiVibrant -> "ONE UI 9 // VIBRANT READY"
+                    else -> "SYS // ALL SYSTEMS ONLINE"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = JarvisColors.Accent,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                color = themeSpec.accent,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "At your service, sir.",
-            style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.6.sp),
-            color = JarvisColors.TextPrimary
+            text = if (themeSpec.isOneUiVibrant) "Ready when you are." else "At your service, sir.",
+            style = if (themeSpec.isOneUiVibrant) {
+                MaterialTheme.typography.headlineSmall
+            } else {
+                MaterialTheme.typography.titleMedium.copy(letterSpacing = 0.6.sp)
+            },
+            color = themeSpec.textPrimary
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "English, Hindi, or Hinglish — voice, Screen Vision, or notifications. Customize HUD & updates in the HUD tab.",
+            text = "English, Hindi, or Hinglish — switch themes anytime in HUD or Canvas Edit Mode.",
             style = MaterialTheme.typography.bodyMedium,
-            color = JarvisColors.TextSecondary,
+            color = themeSpec.textSecondary,
             fontSize = 13.5.sp
         )
         Spacer(modifier = Modifier.height(20.dp))
@@ -1237,14 +1350,14 @@ private fun EmptyWelcomePane(
             SAMPLE_PROMPTS.forEach { suggestion ->
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = JarvisColors.SurfaceElevated.copy(alpha = 0.78f),
-                    border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.25f)),
+                    color = themeSpec.surfaceElevated.copy(alpha = themeSpec.cardOpacity.coerceIn(0.45f, 0.92f)),
+                    border = BorderStroke(1.dp, themeSpec.hairlineBorder),
                     modifier = Modifier.clickable { onPromptPicked(suggestion) }
                 ) {
                     Text(
                         text = suggestion,
                         style = MaterialTheme.typography.labelMedium,
-                        color = JarvisColors.TextPrimary,
+                        color = themeSpec.textPrimary,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                     )
                 }
@@ -1255,22 +1368,30 @@ private fun EmptyWelcomePane(
 
 @Composable
 private fun UserBubble(text: String) {
+    val themeSpec = LocalJarvisThemeSpec.current
+    val r = themeSpec.cornerRadiusDp.coerceIn(8f, 26f)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End
     ) {
-        Surface(
-            modifier = Modifier.widthIn(max = 290.dp),
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-            color = JarvisColors.AccentMuted.copy(alpha = 0.74f),
-            border = BorderStroke(1.dp, JarvisColors.Accent.copy(alpha = 0.34f))
+        JarvisThemedCardBox(
+            spec = themeSpec,
+            cornerRadiusDp = r.dp,
+            opacityOverride = (themeSpec.cardOpacity + 0.08f).coerceAtMost(0.95f),
+            tintColor = themeSpec.accent,
+            fillOverride = if (themeSpec.isOneUiVibrant && themeSpec.vibrantGradientGlow) {
+                themeSpec.accentMuted.copy(alpha = 0.88f)
+            } else {
+                themeSpec.accentMuted.copy(alpha = themeSpec.cardOpacity.coerceIn(0.42f, 0.92f))
+            },
+            modifier = Modifier.widthIn(max = 292.dp)
         ) {
             SelectionContainer {
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = JarvisColors.TextPrimary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    color = themeSpec.textPrimary,
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
                 )
             }
         }
@@ -1283,11 +1404,11 @@ private fun AssistantBubble(
     entry: ChatEntry.Assistant,
     onReenterApiKey: () -> Unit
 ) {
-    val borderColor = if (entry.isError) {
-        JarvisColors.ErrorRed.copy(alpha = 0.42f)
-    } else {
-        JarvisColors.Border.copy(alpha = 0.85f)
-    }
+    val themeSpec = LocalJarvisThemeSpec.current
+    val tintColor = if (entry.isError) JarvisColors.ErrorRed else themeSpec.accent
+    val fillOverride = if (entry.isError) {
+        JarvisColors.ErrorRedBg.copy(alpha = 0.86f)
+    } else null
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1307,15 +1428,13 @@ private fun AssistantBubble(
             }
         }
 
-        Surface(
-            modifier = Modifier.widthIn(max = 320.dp),
-            shape = RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp),
-            color = if (entry.isError) {
-                JarvisColors.ErrorRedBg.copy(alpha = 0.84f)
-            } else {
-                JarvisColors.Surface.copy(alpha = 0.74f)
-            },
-            border = BorderStroke(1.dp, borderColor)
+        JarvisThemedCardBox(
+            spec = themeSpec,
+            cornerRadiusDp = themeSpec.cornerRadiusDp.coerceIn(8f, 26f).dp,
+            tintColor = tintColor,
+            fillOverride = fillOverride,
+            glowEnabled = !entry.isError && themeSpec.vibrantGradientGlow,
+            modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Column {
                 val clipboard = LocalClipboardManager.current
@@ -1325,7 +1444,7 @@ private fun AssistantBubble(
                     Text(
                         text = entry.text,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (entry.isError) JarvisColors.ErrorRed else JarvisColors.TextPrimary,
+                        color = if (entry.isError) JarvisColors.ErrorRed else themeSpec.textPrimary,
                         modifier = Modifier.padding(
                             start = 14.dp,
                             end = 14.dp,
@@ -1556,9 +1675,10 @@ private fun CommandInputBar(
     onMicToggle: () -> Unit,
     onScanClick: () -> Unit
 ) {
+    val themeSpec = LocalJarvisThemeSpec.current
     Surface(
-        color = JarvisColors.Surface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, JarvisColors.Border),
+        color = themeSpec.surface.copy(alpha = if (themeSpec.isNothingGlass) themeSpec.cardOpacity.coerceAtLeast(0.52f) else 0.94f),
+        border = BorderStroke(1.dp, themeSpec.hairlineBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1569,8 +1689,8 @@ private fun CommandInputBar(
         ) {
             Surface(
                 shape = CircleShape,
-                color = JarvisColors.SurfaceElevated,
-                border = BorderStroke(1.dp, JarvisColors.Border),
+                color = themeSpec.surfaceElevated.copy(alpha = if (themeSpec.isNothingGlass) 0.65f else 1f),
+                border = BorderStroke(1.dp, themeSpec.hairlineBorder),
                 modifier = Modifier
                     .size(44.dp)
                     .clickable(onClick = onScanClick)
@@ -1579,7 +1699,7 @@ private fun CommandInputBar(
                     Icon(
                         imageVector = Icons.Rounded.CenterFocusStrong,
                         contentDescription = "Diagnostic Scan",
-                        tint = JarvisColors.Accent,
+                        tint = themeSpec.accent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1598,22 +1718,22 @@ private fun CommandInputBar(
                             isListening -> "Listening…"
                             else -> "Ask (EN/Hinglish/हिंदी)"
                         },
-                        color = JarvisColors.TextSecondary,
+                        color = themeSpec.textSecondary,
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
                 maxLines = 4,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(themeSpec.cornerRadiusDp.coerceIn(12f, 28f).dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = JarvisColors.Accent,
-                    unfocusedBorderColor = JarvisColors.Border,
-                    focusedContainerColor = JarvisColors.Background,
-                    unfocusedContainerColor = JarvisColors.Background,
-                    focusedTextColor = JarvisColors.TextPrimary,
-                    unfocusedTextColor = JarvisColors.TextPrimary,
-                    cursorColor = JarvisColors.Accent
+                    focusedBorderColor = themeSpec.accent,
+                    unfocusedBorderColor = themeSpec.hairlineBorder,
+                    focusedContainerColor = themeSpec.background.copy(alpha = if (themeSpec.isNothingGlass) 0.68f else 1f),
+                    unfocusedContainerColor = themeSpec.background.copy(alpha = if (themeSpec.isNothingGlass) 0.62f else 1f),
+                    focusedTextColor = themeSpec.textPrimary,
+                    unfocusedTextColor = themeSpec.textPrimary,
+                    cursorColor = themeSpec.accent
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { onSendClick() })
@@ -1625,13 +1745,13 @@ private fun CommandInputBar(
             val micBg = when {
                 isVerifyingVoice -> JarvisColors.WarningAmber
                 isListening -> JarvisColors.ErrorRed
-                else -> JarvisColors.SurfaceElevated
+                else -> themeSpec.surfaceElevated.copy(alpha = if (themeSpec.isNothingGlass) 0.65f else 1f)
             }
-            val micIconColor = if (micBusy) JarvisColors.Background else JarvisColors.Accent
+            val micIconColor = if (micBusy) themeSpec.background else themeSpec.accent
             Surface(
                 shape = CircleShape,
                 color = micBg,
-                border = if (micBusy) null else BorderStroke(1.dp, JarvisColors.Border),
+                border = if (micBusy) null else BorderStroke(1.dp, themeSpec.hairlineBorder),
                 modifier = Modifier
                     .size(44.dp)
                     .clickable(enabled = !isRunning && !isVerifyingVoice, onClick = onMicToggle)
@@ -1641,7 +1761,7 @@ private fun CommandInputBar(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = JarvisColors.Background
+                            color = themeSpec.background
                         )
                     } else {
                         Icon(
@@ -1657,21 +1777,29 @@ private fun CommandInputBar(
             Spacer(modifier = Modifier.width(6.dp))
 
             val canSend = value.isNotBlank() && !isRunning
-            Surface(
-                shape = CircleShape,
-                color = if (canSend) JarvisColors.Accent else JarvisColors.SurfaceElevated,
-                modifier = Modifier
+            val sendModifier = if (canSend && themeSpec.vibrantGradientGlow) {
+                Modifier
                     .size(44.dp)
+                    .clip(CircleShape)
+                    .background(themeSpec.accentGradientBrush(), CircleShape)
                     .clickable(enabled = canSend, onClick = onSendClick)
+            } else {
+                Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (canSend) themeSpec.accent else themeSpec.surfaceElevated, CircleShape)
+                    .clickable(enabled = canSend, onClick = onSendClick)
+            }
+            Box(
+                modifier = sendModifier,
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send command",
-                        tint = if (canSend) JarvisColors.Background else JarvisColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "Send command",
+                    tint = if (canSend) themeSpec.background else themeSpec.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }

@@ -179,6 +179,12 @@ fun VoiceHudScreen(
     onFreeEssentialKeyClick: () -> Unit,
     onRestoreEssentialSpaceClick: () -> Unit,
     onSelectMatrix: (AiMatrix) -> Unit,
+    onSelectThemePreset: (com.jarvis.agent.data.JarvisThemePreset) -> Unit,
+    onSelectGradientPreset: (com.jarvis.agent.data.OneUiGradientPreset) -> Unit,
+    onGlassBlurChange: (Float) -> Unit,
+    onCardOpacityChange: (Float) -> Unit,
+    onCornerRadiusChange: (Float) -> Unit,
+    onGradientGlowToggle: (Boolean) -> Unit,
     onCustomAccentChange: (Long?) -> Unit,
     onDynamicColorToggle: (Boolean) -> Unit,
     onFontSelected: (AppFontFamily) -> Unit,
@@ -213,11 +219,23 @@ fun VoiceHudScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(JarvisColors.Background)
+            .background(Color.Transparent)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        com.jarvis.agent.ui.theme.ThemeEngineCard(
+            customization = customization,
+            onSelectPreset = onSelectThemePreset,
+            onSelectGradient = onSelectGradientPreset,
+            onBlurChange = onGlassBlurChange,
+            onOpacityChange = onCardOpacityChange,
+            onCornerRadiusChange = onCornerRadiusChange,
+            onGradientGlowToggle = onGradientGlowToggle,
+            onCustomAccentChange = onCustomAccentChange,
+            onResetDefaults = onResetToMatrixDefault
+        )
+
         com.jarvis.agent.ui.canvas.HudCanvasSettingsCard(
             widgetCount = canvasWidgetCount,
             isLocked = canvasLayoutLocked,

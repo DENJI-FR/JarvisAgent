@@ -77,7 +77,8 @@ data class CanvasWidgetItem(
     val cornerRadiusDp: Float = 16f,
     val opacity: Float = 0.92f,
     val accentTintHex: String = "",
-    val borderGlowEnabled: Boolean = true
+    val borderGlowEnabled: Boolean = true,
+    val frostedBorder: Boolean = true
 )
 
 @Serializable

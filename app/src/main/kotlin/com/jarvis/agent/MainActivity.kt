@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
             JarvisTheme(
                 matrix = activeMatrix,
+                customization = customization,
                 customAccentArgb = customization.customAccentArgb,
                 useDynamicColor = customization.useDynamicColor,
                 fontFamily = customization.fontFamily
@@ -494,6 +495,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                                 viewModel.selectMatrix(chosen)
                                 refreshVoiceMetadata()
                             },
+                            onSelectThemePreset = viewModel::selectThemePreset,
+                            onSelectGradientPreset = viewModel::setGradientPreset,
+                            onGlassBlurChange = viewModel::setGlassBlurIntensity,
+                            onCardOpacityChange = viewModel::setCardOpacity,
+                            onCornerRadiusChange = viewModel::setCornerRadius,
+                            onGradientGlowToggle = viewModel::setVibrantGradientGlow,
                             onCustomAccentChange = viewModel::setCustomAccent,
                             onDynamicColorToggle = viewModel::setUseDynamicColor,
                             onFontSelected = viewModel::setFontFamily,
